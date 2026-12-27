@@ -3,7 +3,10 @@
 Строка песни из [Rustify](https://github.com/Davidonchik/rustify) в личном статусе Discord. В карточке «Слушает Spotify» видны обложка, исполнитель и прогресс трека. Для Windows 10/11 и настольного Discord Stable.
 
 <p align="center">
-  <img src="assets/DiscordLyrics-preview.png" width="306" alt="Профиль Discord со строкой песни, обложкой и кнопками Spotify и DiscordLyrics">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/DiscordLyrics-preview.png">
+    <img src="assets/DiscordLyrics-preview.gif" width="306" alt="В личном статусе Discord меняются строки песни, а в карточке Spotify движется полоса воспроизведения">
+  </picture>
 </p>
 
 ## Установка и обновление
