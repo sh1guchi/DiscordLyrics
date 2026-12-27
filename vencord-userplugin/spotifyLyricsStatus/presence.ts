@@ -18,7 +18,7 @@ function normalized(s: string) {
     return s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "") || s.trim();
 }
 
-// Only enrich the Rustify session. Never borrow another player's clock or playback state.
+// Only enrich the selected session. Never borrow another player's clock or playback state.
 export function matchControls(song: Song, controls?: ControlsTrack | null) {
     if (!controls?.name || normalized(controls.name) !== normalized(song.title)) return;
     if (controls.duration && song.durationMs && Math.abs(song.durationMs - controls.duration) > 4000) return;
@@ -43,7 +43,7 @@ export function rpcButtons(song: Song, id: string | undefined, listen: boolean, 
             if (prefix.length + query.length + encoded.length > 512) break;
             query += encoded;
         }
-        buttons.push("Слушать в Spotify");
+        buttons.push("Listen on Spotify");
         urls.push(id ? `https://open.spotify.com/track/${id}` : prefix + query);
     }
     if (credit) {

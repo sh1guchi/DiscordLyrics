@@ -145,8 +145,8 @@ export async function searchAlbumImage(_: IpcMainInvokeEvent, title: string, art
 }
 
 // ---- Windows media watcher ----
-// One long-lived PowerShell process prints the Rustify media session as a JSON line every second, instead of
-// spawning a fresh PowerShell every poll. The position is extrapolated from LastUpdatedTime because Rustify only
+// One long-lived PowerShell process prints Rustify and Spotify media sessions as a JSON line every second, instead of
+// spawning a fresh PowerShell every poll. The position is extrapolated from LastUpdatedTime because each player only
 // refreshes the timeline every few seconds.
 
 const WINDOWS_MEDIA_SCRIPT = String.raw`
@@ -162,14 +162,21 @@ $propsType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMed
 $manager = $null
 try { $manager = Await ($managerType::RequestAsync()) $managerType } catch {}
 while ($true) {
-  $track = $null
+  $tracks = @()
   if ($manager) {
     try {
+      $active = $null
+      try { $active = $manager.GetCurrentSession().SourceAppUserModelId } catch {}
       foreach ($session in $manager.GetSessions()) {
-        if (($session.SourceAppUserModelId -as [string]) -notmatch "(^|[\\/!])Rustify([.]exe)?$") { continue }
+       try {
+        $app = $session.SourceAppUserModelId -as [string]
+        if ($app -match "(^|[\\/!])Rustify([.]exe)?$") { $player = "Rustify" }
+        elseif ($app -match "(^|[\\/!])Spotify([.]exe)?$|^SpotifyAB[.]SpotifyMusic_") { $player = "Spotify" }
+        else { continue }
         $props = Await ($session.TryGetMediaPropertiesAsync()) $propsType
         if (-not $props.Title) { continue }
         $timeline = $session.GetTimelineProperties()
+        if (!$timeline) { continue }
         $status = $session.GetPlaybackInfo().PlaybackStatus.ToString()
         $position = $timeline.Position.TotalMilliseconds
         if ($status -eq "Playing" -and $timeline.LastUpdatedTime.Year -gt 2000) {
@@ -177,7 +184,9 @@ while ($true) {
         }
         $duration = $timeline.EndTime.TotalMilliseconds
         if ($duration -gt 0 -and $position -gt $duration) { $position = $duration }
-        $track = [ordered]@{
+        $tracks += [ordered]@{
+          player = $player
+          current = ($app -eq $active)
           title = $props.Title
           artist = $props.Artist
           album = $props.AlbumTitle
@@ -185,13 +194,15 @@ while ($true) {
           positionMs = [int64][math]::Max(0, $position)
           durationMs = [int64][math]::Max(0, $duration)
         }
-        break
+       } catch { continue }
       }
-    } catch {}
+    } catch { $manager = $null }
+  } else {
+    try { $manager = Await ($managerType::RequestAsync()) $managerType } catch {}
   }
-  $running = [bool]$track
-  if (-not $running) { $running = [bool](Get-Process -Name Rustify -ErrorAction SilentlyContinue | Select-Object -First 1) }
-  $json = [ordered]@{ processRunning = $running; track = $track } | ConvertTo-Json -Compress
+  $spotifyRunning = $false
+  if (-not ($tracks | Where-Object { $_.player -eq "Spotify" -or $_.status -eq "Playing" })) { $spotifyRunning = [bool](Get-Process -Name Spotify -ErrorAction SilentlyContinue | Select-Object -First 1) }
+  $json = [ordered]@{ sessions = $tracks; spotifyRunning = $spotifyRunning } | ConvertTo-Json -Compress -Depth 4
   try { [Console]::Out.WriteLine($json); [Console]::Out.Flush() } catch { exit }
   Start-Sleep -Milliseconds 1000
 }
@@ -200,8 +211,8 @@ while ($true) {
 const WATCHER_IDLE_MS = 60000;
 
 interface WatcherState {
-    processRunning: boolean;
-    track: unknown;
+    sessions: unknown[];
+    spotifyRunning: boolean;
 }
 
 let watcher: ChildProcess | undefined;
@@ -262,7 +273,7 @@ function startWatcher() {
     child.on("error", onGone);
 
     watcherIdleTimer ??= setInterval(() => {
-        if (Date.now() - watcherWantedAt > WATCHER_IDLE_MS) stopRustifyWatcher();
+        if (Date.now() - watcherWantedAt > WATCHER_IDLE_MS) stopMediaWatcher();
     }, 10000);
 }
 
@@ -276,7 +287,7 @@ function scheduleWatcherRestart() {
     }, delay);
 }
 
-export function stopRustifyWatcher() {
+export function stopMediaWatcher() {
     if (watcherIdleTimer) clearInterval(watcherIdleTimer);
     if (watcherRestartTimer) clearTimeout(watcherRestartTimer);
     watcherIdleTimer = undefined;
@@ -293,8 +304,8 @@ export function stopRustifyWatcher() {
     }
 }
 
-export function getRustifyState() {
-    if (process.platform !== "win32") return { ready: true, ageMs: 0, processRunning: false, track: null };
+export function getMediaState() {
+    if (process.platform !== "win32") return { ready: true, ageMs: 0, sessions: [], spotifyRunning: false };
 
     watcherWantedAt = Date.now();
     startWatcher();

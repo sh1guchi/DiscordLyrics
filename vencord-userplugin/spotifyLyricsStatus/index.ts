@@ -7,6 +7,7 @@
 import { definePluginSettings } from "@api/Settings";
 import { SpotifyStore } from "@plugins/spotifyControls/SpotifyStore";
 import { applyFontStyle, shortenToWords } from "./fonts";
+import { type Player, position, selectSession, type Session } from "./players";
 import { matchControls, rpcButtons } from "./presence";
 import { UserSettings } from "@api/UserSettings";
 import definePlugin, { OptionType, type PluginNative } from "@utils/types";
@@ -18,6 +19,7 @@ import { ApplicationAssetUtils, FluxDispatcher, React, showToast, UserSettingsAc
 const Native = (VencordNative.pluginHelpers.DiscordLyrics ?? VencordNative.pluginHelpers.SpotifyLyricsStatus) as PluginNative<typeof import("./native")>;
 
 const DEFAULT_SETTINGS = {
+    player: "auto",
     lyricOffsetMs: 650,
     updateIntervalMs: 250,
     maxStatusLength: 128,
@@ -37,7 +39,7 @@ const DEFAULT_SETTINGS = {
     debugLogging: false
 } as const;
 
-const RELEASE_VERSION = "1.0.6-rustify.2";
+const RELEASE_VERSION = "1.0.6-dual.1";
 
 type FontStyleId =
     | "normal"
@@ -132,29 +134,20 @@ interface LrcLibResult {
     synced_lyrics?: string | null;
 }
 
-interface WindowsSpotifyState {
+interface MediaState {
     ready?: boolean;
     ageMs?: number;
-    processRunning?: boolean;
-    track?: {
-        title?: string;
-        artist?: string;
-        album?: string;
-        status?: string;
-        positionMs?: number;
-        durationMs?: number;
-    } | null;
+    sessions?: Session[];
+    spotifyRunning?: boolean;
 }
 
 let interval: ReturnType<typeof setInterval> | undefined;
-let windowsSpotifyTrack: NormalizedTrack | undefined;
-let windowsSpotifyTrackReceivedAt = 0;
-let windowsSpotifyProcessRunning = false;
-let windowsSpotifyProcessSeenAt = 0;
-let lastWindowsSpotifyPollAt = 0;
-let windowsSpotifyPollInFlight = false;
-let lastKnownSpotifyTrack: NormalizedTrack | undefined;
-let lastKnownSpotifyTrackAt = 0;
+let mediaState: MediaState = {};
+let mediaReceivedAt = 0;
+let lastMediaPollAt = 0;
+let mediaPollInFlight = false;
+let selectedPlayer: Player | undefined;
+let watcherGeneration = 0;
 const fallbackAlbumImageCache = new Map<string, string | undefined>();
 const fallbackAlbumImageRequests = new Map<string, Promise<string | undefined>>();
 let fetchController: AbortController | undefined;
@@ -185,10 +178,8 @@ const STATUS_SOCKET_ID = "SpotifyLyricsStatus";
 const RPC_SOCKET_ID = "SpotifyLyricsStatusRpc";
 // Each remote status change is a request to Discord; lines that change faster than this are coalesced.
 const MIN_REMOTE_STATUS_INTERVAL_MS = 1000;
-const WINDOWS_SPOTIFY_POLL_INTERVAL_MS = 1000;
-const WINDOWS_SPOTIFY_STATE_FRESH_MS = 5000;
-const WINDOWS_SPOTIFY_PROCESS_GRACE_MS = 15000;
-const LAST_KNOWN_SPOTIFY_TRACK_MS = 30 * 60 * 1000;
+const MEDIA_POLL_INTERVAL_MS = 1000;
+const MEDIA_STATE_FRESH_MS = 5000;
 // Custom status lives on Discord's servers: if Discord quits, crashes or the PC sleeps, the clear request never goes
 // out. So the status always carries an expiry ~15 min ahead, pushed forward while we're running.
 const STATUS_EXPIRY_MS = 15 * 60 * 1000;
@@ -273,6 +264,15 @@ function resetPluginDefaults() {
 }
 
 const settings = definePluginSettings({
+    player: {
+        type: OptionType.SELECT,
+        description: "Источник музыки. Авто выбирает играющий плеер, при одновременном воспроизведении — активный в Windows.",
+        options: [
+            { label: "Авто · Rustify / Spotify", value: "auto", default: true },
+            { label: "Только Rustify", value: "Rustify" },
+            { label: "Только Spotify", value: "Spotify" }
+        ]
+    },
     fontStyle: {
         type: OptionType.SELECT,
         description: "Стиль строки. Для кириллицы показан пример оформления вместо недоступных начертаний Unicode.",
@@ -299,7 +299,7 @@ const settings = definePluginSettings({
     },
     pausedPrefix: {
         type: OptionType.STRING,
-        description: "Text before the song title while Rustify is paused.",
+        description: "Text before the song title while the player is paused.",
         default: DEFAULT_SETTINGS.pausedPrefix
     },
     usePlainLyricsFallback: {
@@ -339,7 +339,7 @@ const settings = definePluginSettings({
     },
     rpcListenButton: {
         type: OptionType.BOOLEAN,
-        description: "Кнопка «Слушать в Spotify»",
+        description: "Кнопка «Listen on Spotify»",
         default: DEFAULT_SETTINGS.rpcListenButton
     },
     rpcShowPluginButton: {
@@ -692,12 +692,6 @@ function clearRpc() {
     });
 }
 
-function normalizeDurationMs(duration: unknown) {
-    const value = Number(duration || 0);
-    if (!Number.isFinite(value) || value <= 0) return 0;
-    return value < 10000 ? Math.round(value * 1000) : Math.round(value);
-}
-
 // Discord drops Rich Presence activities that don't belong to a real application: the original plugin sent
 // application_id "0" (and Spotify-only "spotify:" image keys), so the card never reached anyone, you included.
 // Every Vencord plugin whose activity is visible (CustomRPC, MusicRichPresence) uses a real application ID.
@@ -777,7 +771,7 @@ function updateRpc(track: NormalizedTrack, paused = false) {
         : "";
     const rpcTrack = { ...track, albumImage };
     const largeImage = getAlbumAsset(rpcTrack, appId);
-    const duration = normalizeDurationMs(rpcTrack.durationMs);
+    const duration = rpcTrack.durationMs;
     const progress = Math.max(0, duration ? Math.min(track.progressMs, duration) : track.progressMs);
     const now = Date.now();
     const startedAt = paused || !duration ? 0 : now - progress;
@@ -825,7 +819,7 @@ function getTrackSubtitle(track: NormalizedTrack) {
 }
 
 function fallbackAlbumImageKey(track: NormalizedTrack) {
-    return `${comparableMediaText(track.title)}|${comparableMediaText(firstArtist(track.artist))}|${comparableMediaText(track.album)}`;
+    return `${cleanComparable(track.title)}|${cleanComparable(firstArtist(track.artist))}|${cleanComparable(track.album)}`;
 }
 
 async function lookupFallbackAlbumImage(track: NormalizedTrack) {
@@ -865,112 +859,62 @@ function requestFallbackAlbumImage(track: NormalizedTrack) {
     return undefined;
 }
 
-function normalizeWindowsSpotifyTrack(state: WindowsSpotifyState): NormalizedTrack | undefined {
-    const media = state.track;
-    const title = cleanText(media?.title);
-    if (!title) return undefined;
-
-    const status = cleanText(media?.status).toLowerCase();
-    const progressMs = Number(media?.positionMs ?? 0) + getStoredNumber("lyricOffsetMs", DEFAULT_SETTINGS.lyricOffsetMs);
-
-    const fallback = findLastKnownTrackForMedia(title, cleanText(media?.artist));
-
-    return {
-        id: "",
-        title,
-        artist: cleanText(media?.artist),
-        album: cleanText(media?.album) || fallback?.album || "",
-        albumImage: fallback?.albumImage || "",
-        contentType: "track",
-        description: "",
-        durationMs: normalizeDurationMs(media?.durationMs) || fallback?.durationMs || 0,
-        progressMs: Math.max(0, progressMs),
-        isPlaying: status === "playing"
-    };
-}
-
-function comparableMediaText(value: string) {
-    return cleanComparable(value || "");
-}
-
-function findLastKnownTrackForMedia(title: string, artist: string) {
-    if (!lastKnownSpotifyTrack) return undefined;
-
-    const mediaTitle = comparableMediaText(title);
-    const knownTitle = comparableMediaText(lastKnownSpotifyTrack.title);
-    if (!mediaTitle || !knownTitle || mediaTitle !== knownTitle) return undefined;
-
-    const mediaArtist = firstArtist(artist);
-    const knownArtist = firstArtist(lastKnownSpotifyTrack.artist);
-    if (mediaArtist && knownArtist && comparableMediaText(mediaArtist) !== comparableMediaText(knownArtist)) return undefined;
-
-    return lastKnownSpotifyTrack;
-}
-
-function rememberSpotifyTrack(track: NormalizedTrack) {
-    if (!track.albumImage && lastKnownSpotifyTrack) {
-        const fallback = findLastKnownTrackForMedia(track.title, track.artist);
-        if (fallback?.albumImage) {
-            track = {
-                ...track,
-                id: track.id || fallback.id,
-                album: track.album || fallback.album,
-                albumImage: fallback.albumImage,
-                durationMs: normalizeDurationMs(track.durationMs) || fallback.durationMs
-            };
-        }
-    }
-
-    lastKnownSpotifyTrack = track;
-    lastKnownSpotifyTrackAt = Date.now();
-    return track;
-}
-
-async function pollWindowsSpotifyState(force = false) {
-
+async function pollMedia() {
     const now = Date.now();
-    if (windowsSpotifyPollInFlight || (!force && now - lastWindowsSpotifyPollAt < WINDOWS_SPOTIFY_POLL_INTERVAL_MS)) return;
-
-    const getRustifyState = Native?.getRustifyState as (() => Promise<WindowsSpotifyState>) | undefined;
-    if (!getRustifyState) return;
-
-    windowsSpotifyPollInFlight = true;
-    lastWindowsSpotifyPollAt = now;
-
+    if (mediaPollInFlight || now - lastMediaPollAt < MEDIA_POLL_INTERVAL_MS || !Native?.getMediaState) return;
+    const generation = watcherGeneration;
+    mediaPollInFlight = true;
+    lastMediaPollAt = now;
     try {
-        const state = await getRustifyState();
-        if (!state?.ready) return; // watcher still starting up
-        const receivedAt = Date.now() - Math.max(0, Number(state.ageMs) || 0);
-
-        windowsSpotifyProcessRunning = Boolean(state.processRunning);
-        if (windowsSpotifyProcessRunning) windowsSpotifyProcessSeenAt = receivedAt;
-        const track = normalizeWindowsSpotifyTrack(state);
-
-        if (track) {
-            windowsSpotifyTrack = rememberSpotifyTrack(track);
-            windowsSpotifyTrackReceivedAt = receivedAt;
-            debugLog(`Rustify ${windowsSpotifyTrack.isPlaying ? "playing" : "paused"} "${windowsSpotifyTrack.title}" ${Math.round(windowsSpotifyTrack.progressMs)}ms`);
-            tick();
-            return;
-        }
-
-        if (!windowsSpotifyProcessRunning && Date.now() - windowsSpotifyProcessSeenAt > WINDOWS_SPOTIFY_PROCESS_GRACE_MS) {
-            windowsSpotifyTrack = undefined;
-            windowsSpotifyTrackReceivedAt = 0;
-        }
+        const state = await Native.getMediaState() as MediaState;
+        if (generation !== watcherGeneration || !state.ready) return;
+        mediaState = state;
+        mediaReceivedAt = Date.now() - Math.max(0, Number(state.ageMs) || 0);
     } catch (error) {
-        debugLog(`Rustify check failed ${stringifyError(error)}`);
+        debugLog(`Media check failed ${stringifyError(error)}`);
     } finally {
-        windowsSpotifyPollInFlight = false;
+        if (generation === watcherGeneration) mediaPollInFlight = false;
     }
 }
 
 function getCurrentTrack(): NormalizedTrack | undefined {
-    const track = windowsSpotifyTrack;
-    const age = Math.max(0, Date.now() - windowsSpotifyTrackReceivedAt);
-    if (!track || age >= WINDOWS_SPOTIFY_STATE_FRESH_MS) return;
-    const progressMs = track.progressMs + (track.isPlaying ? age : 0);
-    return { ...track, progressMs: track.durationMs ? Math.min(progressMs, track.durationMs) : progressMs };
+    let age = Date.now() - mediaReceivedAt;
+    if (age >= MEDIA_STATE_FRESH_MS) return;
+    const choice = settings.store.player;
+    const mode = choice === "Rustify" || choice === "Spotify" ? choice : "auto";
+    const sessions = mediaState.sessions ?? [];
+    let media = selectSession(sessions, mode, selectedPlayer);
+    // Discord can see Spotify Connect even when Windows has no timeline.
+    // A real Spotify session or a playing Rustify session always wins.
+    if (mode !== "Rustify" && mediaState.spotifyRunning && !sessions.some(s => s.player === "Spotify" || s.status === "Playing")) {
+        const t = SpotifyStore.track;
+        if (t?.name && SpotifyStore.isPlaying && SpotifyStore.position < t.duration && (!media || !matchControls(media, t))) {
+            media = {
+                player: "Spotify", current: true, title: t.name, artist: t.artists.map(a => a.name).join(", "),
+                album: t.album?.name ?? "", status: "Playing", positionMs: SpotifyStore.position, durationMs: t.duration
+            };
+            age = 0;
+        }
+    }
+    if (!media) return;
+    const track = {
+        id: "", title: cleanText(media.title), artist: cleanText(media.artist), album: cleanText(media.album),
+        albumImage: "", contentType: "track", description: "", durationMs: Number(media.durationMs) || 0,
+        progressMs: position(media, age, getLyricOffsetMs()), isPlaying: media.status === "Playing"
+    };
+    if (media.player === "Spotify" && !track.durationMs && matchControls(track, SpotifyStore.track)) {
+        track.durationMs = SpotifyStore.track?.duration ?? 0;
+        if (SpotifyStore.isPlaying === track.isPlaying)
+            track.progressMs = Math.max(0, SpotifyStore.position + getLyricOffsetMs());
+    }
+    if (selectedPlayer !== media.player) {
+        selectedPlayer = media.player;
+        pausedSince = 0;
+        metadataKey = "";
+        lastRpcKey = "";
+        debugLog(`Selected player: ${selectedPlayer}`);
+    }
+    return track;
 }
 
 function trackKey(track: NormalizedTrack) {
@@ -1460,7 +1404,7 @@ function lyricAt(progressMs: number): LyricMoment | undefined {
 }
 
 function tick() {
-    void pollWindowsSpotifyState();
+    void pollMedia();
     refreshStatusExpiry();
 
     const track = getCurrentTrack();
@@ -1468,12 +1412,11 @@ function tick() {
     if (!track) {
         lastPlaybackPlaying = undefined;
         pausedSince = 0;
-        if (!windowsSpotifyProcessRunning && Date.now() - windowsSpotifyProcessSeenAt > WINDOWS_SPOTIFY_PROCESS_GRACE_MS) {
+        if (selectedPlayer) {
+            selectedPlayer = undefined;
             lastTrackKey = "";
             loadingTrackKey = "";
             applyLoadedLyrics({ lines: [] });
-            lastKnownSpotifyTrack = undefined;
-            lastKnownSpotifyTrackAt = 0;
         }
         setProfileStatus("");
         clearRpc();
@@ -1544,7 +1487,7 @@ updatePluginAuthor();
 
 export default definePlugin({
     name: "DiscordLyrics",
-    description: "Sets your profile status to synced Rustify lyrics (Windows) and shows a Spotify song RPC.",
+    description: "Sets your profile status to synced Rustify or Spotify lyrics (Windows) and shows a Spotify song RPC.",
     authors: [pluginAuthor],
     tags: ["Media"],
     dependencies: ["UserSettingsAPI", "SpotifyControls"],
@@ -1575,16 +1518,16 @@ export default definePlugin({
         window.removeEventListener("pagehide", clearStatusForShutdown);
         fetchController?.abort();
         fetchController = undefined;
-        void (Native?.stopRustifyWatcher?.() as Promise<void> | undefined)?.catch(() => void 0);
+        void (Native?.stopMediaWatcher?.() as Promise<void> | undefined)?.catch(() => void 0);
         metadataKey = "";
         linked = undefined;
         statusSettingCache.clear();
         pausedSince = 0;
-        windowsSpotifyTrack = undefined;
-        windowsSpotifyTrackReceivedAt = 0;
-        windowsSpotifyProcessRunning = false;
-        lastKnownSpotifyTrack = undefined;
-        lastKnownSpotifyTrackAt = 0;
+        watcherGeneration++;
+        selectedPlayer = undefined;
+        mediaState = {};
+        mediaReceivedAt = lastMediaPollAt = 0;
+        mediaPollInFlight = false;
         applyLoadedLyrics({ lines: [] });
         lastTrackKey = "";
         loadingTrackKey = "";
