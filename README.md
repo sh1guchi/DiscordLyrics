@@ -4,8 +4,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="assets/DiscordLyrics-preview.png">
-    <img src="assets/DiscordLyrics-preview.gif" width="306" alt="В личном статусе Discord меняются строки песни, а в карточке Spotify движется полоса воспроизведения">
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/DiscordLyrics-listen-en.png">
+    <img src="assets/DiscordLyrics-listen-en.gif" width="306" alt="В личном статусе Discord меняются строки песни, а в карточке Spotify движется полоса воспроизведения">
   </picture>
 </p>
 
