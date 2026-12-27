@@ -1,118 +1,118 @@
-﻿<#
-    Установка личной версии DiscordLyrics.
-
-    BetterDiscord:      .\install.ps1 -Target BetterDiscord
-    Vencord / Equicord: .\install.ps1 -Target Vencord -SourcePath C:\path\to\Vencord
-
-    Скрипт ничего не скачивает из интернета сам (кроме зависимостей Vencord через pnpm),
-    не убивает Discord и не трогает app.asar. Для Vencord/Equicord он только копирует плагин
-    в src\userplugins, собирает клиент и по желанию запускает штатный `pnpm inject`.
-#>
+[CmdletBinding()]
 param(
-    [ValidateSet("BetterDiscord", "Vencord", "Equicord")]
-    [string]$Target,
-    [string]$SourcePath
+    [ValidateSet('Vencord','Equicord','BetterDiscord')][string]$Target = 'Vencord',
+    [string]$SourcePath,
+    [switch]$BuildOnly
 )
-
-$ErrorActionPreference = "Stop"
-$Root = $PSScriptRoot
-
-function Fail($Message) {
-    Write-Host ""
-    Write-Host "Ошибка: $Message" -ForegroundColor Red
-    exit 1
+$ErrorActionPreference = 'Stop'
+if ($Target -ne 'Vencord' -or $SourcePath) {
+    if ($BuildOnly) { throw 'BuildOnly is for automatic Vencord builds.' }
+    & "$PSScriptRoot\install-legacy.ps1" -Target $Target -SourcePath $SourcePath
+    exit $LASTEXITCODE
 }
-
-function Step($Message) {
-    Write-Host ""
-    Write-Host "==> $Message" -ForegroundColor Cyan
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ProgressPreference = 'SilentlyContinue'
+$base = Join-Path $env:LOCALAPPDATA 'DiscordLyrics'
+$build = Join-Path $env:TEMP ("build-" + [guid]::NewGuid().ToString('N'))
+$source = Join-Path $build 'Vencord'
+New-Item -ItemType Directory -Path $source -Force | Out-Null
+function Get-Archive([string]$Url,[string]$File) {
+    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $File
 }
-
-if (-not $Target) {
-    Write-Host "Куда ставить DiscordLyrics?"
-    Write-Host "  1) BetterDiscord"
-    Write-Host "  2) Vencord (сборка из исходников)"
-    Write-Host "  3) Equicord (сборка из исходников)"
-    switch ((Read-Host "Номер").Trim()) {
-        "1" { $Target = "BetterDiscord" }
-        "2" { $Target = "Vencord" }
-        "3" { $Target = "Equicord" }
-        default { Fail "нужно ввести 1, 2 или 3." }
+function Expand-Source([string]$File,[string]$Dest) {
+    & tar.exe -xf $File -C $Dest --strip-components 1
+    if ($LASTEXITCODE) { throw "Cannot unpack $File" }
+}
+Write-Host '[1/4] Checking Node.js and Vencord...'
+if (!(Get-Command node.exe -ErrorAction SilentlyContinue) -or !(Get-Command npm.cmd -ErrorAction SilentlyContinue) -or [int](& node.exe -p 'parseInt(process.versions.node)') -lt 24) {
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {'arm64'} else {'x64'}
+    $nodeUrl = 'https://nodejs.org/dist/latest-v24.x'
+    $checks = (Invoke-WebRequest -UseBasicParsing "$nodeUrl/SHASUMS256.txt").Content
+    if ($checks -is [byte[]]) { $checks = [Text.Encoding]::UTF8.GetString($checks) }
+    if ($checks -notmatch "(?m)^([a-f0-9]{64})\s+(node-v24\.\d+\.\d+-win-$arch\.zip)\s*$") { throw 'Node.js checksum unavailable' }
+    $expected = $Matches[1]
+    $nodeFile = $Matches[2]
+    $nodeDir = Join-Path $base $nodeFile.Replace('.zip','')
+    New-Item -ItemType Directory -Force -Path $nodeDir | Out-Null
+    if (!(Test-Path -LiteralPath "$nodeDir\npm.cmd")) {
+        Get-Archive "$nodeUrl/$nodeFile" "$build\node.zip"
+        if ((Get-FileHash "$build\node.zip").Hash -ne $expected) { throw 'Node.js checksum mismatch' }
+        Expand-Source "$build\node.zip" $nodeDir
     }
+    $env:Path = "$nodeDir;$env:Path"
 }
-
-if ($Target -eq "BetterDiscord") {
-    $pluginFile = Join-Path $Root "SpotifyLyricsStatus.plugin.js"
-    $pluginsDir = Join-Path $env:APPDATA "BetterDiscord\plugins"
-
-    if (-not (Test-Path -LiteralPath $pluginFile)) { Fail "не найден $pluginFile" }
-    if (-not (Test-Path -LiteralPath $pluginsDir)) {
-        Fail "папка $pluginsDir не найдена. Сначала установи BetterDiscord (betterdiscord.app) и запусти Discord хотя бы раз."
-    }
-
-    Step "Копирую плагин в $pluginsDir"
-    Copy-Item -LiteralPath $pluginFile -Destination $pluginsDir -Force
-
-    Write-Host ""
-    Write-Host "Готово." -ForegroundColor Green
-    Write-Host "BetterDiscord подхватит файл сам. Включи DiscordLyrics в Настройки -> Plugins."
-    exit 0
-}
-
-# ---- Vencord / Equicord ----
-
-$pluginDir = Join-Path $Root "vencord-userplugin\spotifyLyricsStatus"
-if (-not (Test-Path -LiteralPath (Join-Path $pluginDir "index.ts"))) { Fail "не найдена папка плагина $pluginDir" }
-
-if (-not $SourcePath) {
-    $SourcePath = (Read-Host "Путь к папке с исходниками $Target (где лежит package.json)").Trim().Trim('"')
-}
-if (-not $SourcePath -or -not (Test-Path -LiteralPath (Join-Path $SourcePath "package.json"))) {
-    Fail "в '$SourcePath' нет package.json. Нужна папка, куда ты клонировал $Target (см. README)."
-}
-if (-not (Test-Path -LiteralPath (Join-Path $SourcePath "src\plugins"))) {
-    Fail "'$SourcePath' не похожа на исходники Vencord/Equicord (нет src\plugins)."
-}
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Fail "не найден Node.js. Поставь LTS с nodejs.org." }
-if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) { Fail "не найден pnpm. Выполни: npm install -g pnpm" }
-
-$userPlugins = Join-Path $SourcePath "src\userplugins"
-$destination = Join-Path $userPlugins "spotifyLyricsStatus"
-
-Step "Копирую плагин в $destination"
-New-Item -ItemType Directory -Force -Path $userPlugins | Out-Null
-if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
-Copy-Item -LiteralPath $pluginDir -Destination $userPlugins -Recurse -Force
-
-Push-Location -LiteralPath $SourcePath
+$sha = (Invoke-RestMethod 'https://api.github.com/repos/Vendicated/Vencord/commits/HEAD').sha
+if ($sha -notmatch '^[a-f0-9]{40}$') { throw 'Invalid Vencord revision' }
+Write-Host "[2/4] Downloading Vencord $sha"
+Get-Archive "https://codeload.github.com/Vendicated/Vencord/zip/$sha" "$build\source.zip"
+Expand-Source "$build\source.zip" $source
+$env:VENCORD_HASH = $sha.Substring(0,8)
+$env:VENCORD_REMOTE = 'Vendicated/Vencord'
+$pkg = Get-Content "$source\package.json" -Raw | ConvertFrom-Json
+if ($pkg.packageManager -notmatch '^pnpm@\d+\.\d+\.\d+(\+sha[0-9]+\.[a-f0-9]+)?$') { throw 'Unsupported package manager' }
+$manager = $pkg.packageManager.Split('+')[0]
+New-Item -ItemType Directory -Path "$source\src\userplugins" -Force | Out-Null
+Copy-Item -LiteralPath "$PSScriptRoot\vencord-userplugin\spotifyLyricsStatus" -Destination "$source\src\userplugins" -Recurse
+Write-Host "[3/4] Building Vencord $($pkg.version) using $manager"
+Push-Location $source
 try {
-    Step "pnpm install --frozen-lockfile"
-    & pnpm install --frozen-lockfile
-    if ($LASTEXITCODE -ne 0) { Fail "pnpm install завершился с кодом $LASTEXITCODE (см. вывод выше)." }
-
-    # Сборка Vencord берёт хеш коммита через git; у исходников из zip-архива его нет.
-    if (-not (Test-Path -LiteralPath (Join-Path $SourcePath ".git")) -and -not $env:VENCORD_HASH) {
-        $env:VENCORD_HASH = "local"
+    & npm.cmd exec --yes "--package=$manager" -- pnpm install --frozen-lockfile
+    if ($LASTEXITCODE) { throw 'Dependency installation failed' }
+    & npm.cmd run build
+    if ($LASTEXITCODE) { throw 'Vencord build failed' }
+    foreach ($name in 'renderer.js','patcher.js') {
+        if (![IO.File]::ReadAllText("$source\dist\$name").Contains('getRustifyState')) { throw "Missing DiscordLyrics in $name" }
     }
-
-    Step "pnpm build"
-    & pnpm build
-    if ($LASTEXITCODE -ne 0) { Fail "pnpm build завершился с кодом $LASTEXITCODE (см. вывод выше)." }
-
-    Write-Host ""
-    Write-Host "Сборка готова." -ForegroundColor Green
-    Write-Host "Если $Target из этой папки уже внедрён в Discord, достаточно полностью перезапустить Discord"
-    Write-Host "(выйти из трея, не Ctrl+R: у плагина есть нативная часть)."
-    Write-Host ""
-    $answer = (Read-Host "Запустить pnpm inject сейчас? Нужно при первой установке. Закрой Discord перед этим. [y/N]").Trim()
-    if ($answer -match '^(y|д)') {
-        & pnpm inject
-        if ($LASTEXITCODE -ne 0) { Fail "pnpm inject завершился с кодом $LASTEXITCODE." }
+} finally { Pop-Location }
+if ($BuildOnly) { Write-Host "Build OK: $source"; return }
+Write-Host '[4/4] Installing DiscordLyrics for Discord Stable...'
+$discordRoot = Join-Path $env:LOCALAPPDATA 'Discord'
+$discord = Get-ChildItem "$discordRoot\app-*\Discord.exe" -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (!$discord) { throw 'Install Discord Stable and run it once before installing DiscordLyrics.' }
+$resources = Join-Path $discord.Directory.FullName 'resources'
+$loader = Join-Path $resources 'app.asar'
+$v = Join-Path $env:APPDATA 'Vencord'
+$dist = Join-Path $v 'dist'
+$settings = Join-Path $v 'settings\settings.json'
+$backup = Join-Path $base ("backup-" + (Get-Date -Format yyyyMMdd-HHmmss))
+$wasRunning = Get-Process -Name Discord -ErrorAction SilentlyContinue
+while (Get-Process -Name Discord -ErrorAction SilentlyContinue) {
+    Read-Host 'Quit Discord from the system tray, then press Enter' | Out-Null
+}
+function Test-StandardLoader {
+    if (!(Test-Path -LiteralPath $loader -PathType Leaf) -or (Get-Item -LiteralPath $loader).Length -gt 64KB) { return $false }
+    $content = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($loader)).Replace('\\','\')
+    return $content.Contains("$dist\patcher.js")
+}
+$patched = Test-StandardLoader
+if (!$patched) {
+    if (Test-Path -LiteralPath "$resources\_app.asar") { throw 'Another client mod is installed. Uninstall it first or use the manual build instructions.' }
+    $release = Invoke-RestMethod 'https://api.github.com/repos/Vencord/Installer/releases/latest'
+    $asset = $release.assets | Where-Object name -eq 'VencordInstallerCli.exe'
+    if ($asset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Installer checksum unavailable' }
+    Get-Archive $asset.browser_download_url "$build\VencordInstallerCli.exe"
+    if ("sha256:$((Get-FileHash "$build\VencordInstallerCli.exe").Hash)" -ne $asset.digest) { throw 'Installer checksum mismatch' }
+}
+New-Item -ItemType Directory -Force -Path $backup | Out-Null
+if (Test-Path -LiteralPath $dist) { Copy-Item -LiteralPath $dist -Destination $backup -Recurse }
+if (Test-Path -LiteralPath $settings) { Copy-Item -LiteralPath $settings -Destination $backup }
+New-Item -ItemType Directory -Force -Path $dist,"$v\settings" | Out-Null
+Write-Host "Backup: $backup"
+try {
+    Get-ChildItem "$source\dist" -File | Where-Object Name -NotLike 'vencordDesktop*' | Copy-Item -Destination $dist -Force
+    if (!(Test-Path -LiteralPath "$dist\package.json")) { '{}' | Set-Content "$dist\package.json" -Encoding ascii }
+    if (!$patched) {
+        $env:VENCORD_USER_DATA_DIR = $v
+        $env:VENCORD_DEV_INSTALL = '1'
+        & "$build\VencordInstallerCli.exe" --install --branch stable
+        if ($LASTEXITCODE -or !(Test-StandardLoader)) { throw 'Vencord installation could not be verified' }
     }
+    & node.exe "$PSScriptRoot\configure.cjs" $settings
+    if ($LASTEXITCODE) { throw 'Could not configure Vencord' }
+} catch {
+    if (Test-Path -LiteralPath "$backup\dist") { Copy-Item "$backup\dist\*" -Destination $dist -Recurse -Force }
+    if (Test-Path -LiteralPath "$backup\settings.json") { Copy-Item "$backup\settings.json" -Destination $settings -Force }
+    throw
 }
-finally {
-    Pop-Location
-}
-
-Write-Host ""
-Write-Host "Дальше: запусти Discord -> Настройки -> Vencord/Equicord -> Plugins -> включи DiscordLyrics." -ForegroundColor Green
+Write-Host 'Ready! DiscordLyrics is enabled. Start Rustify and Discord.' -ForegroundColor Green
+if ($wasRunning) { Start-Process -FilePath $discord.FullName -WindowStyle Hidden }
