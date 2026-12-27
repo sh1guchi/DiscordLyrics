@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { applyFontStyle, shortenToWords } from "../vencord-userplugin/spotifyLyricsStatus/fonts.ts";
 import { matchControls, rpcButtons } from "../vencord-userplugin/spotifyLyricsStatus/presence.ts";
 
+import { position, selectSession } from "../vencord-userplugin/spotifyLyricsStatus/players.ts";
+
 const song = {title: "Ёлки / Lights", artist: "Группа, Guest", durationMs: 155000};
 const id = "0123456789ABCDEFGHIJKL";
 const image = "https://i.scdn.co/image/test";
@@ -15,7 +17,7 @@ test("Controls supplies cover and link only for the current song", () => {
 });
 test("Buttons keep their URLs, order and individual switches", () => {
     const b = rpcButtons(song,id,true,true);
-    assert.deepEqual(b.buttons,["Слушать в Spotify","Using DiscordLyrics"]);
+    assert.deepEqual(b.buttons,["Listen on Spotify","Using DiscordLyrics"]);
     assert.deepEqual(b.metadata.button_urls,["https://open.spotify.com/track/"+id,"https://github.com/sh1guchi/DiscordLyrics"]);
     assert.deepEqual(rpcButtons(song,id,false,false),{});
     assert.equal(rpcButtons(song,id,false,true).buttons.length,1);
@@ -35,4 +37,30 @@ test("Length cap never splits a decorated letter", () => {
     const s = shortenToWords(applyFontStyle("ё".repeat(160),"bold"),128,128);
     assert.ok(s.length <= 128);
     assert.match(s,/^(ё̲)+\.\.\.$/u);
+});
+
+const rustify = {player:"Rustify", title:"A", status:"Playing", current:false, positionMs:3000, durationMs:9000};
+const spotify = {...rustify, player:"Spotify", title:"B", current:true};
+
+test("Auto selects the playing session, then the active Windows session", () => {
+    assert.equal(selectSession([rustify, spotify],"auto","Rustify"),spotify);
+    assert.equal(selectSession([{...spotify,status:"Paused"},rustify],"auto"),rustify);
+    assert.equal(selectSession([{...rustify,status:"Paused"},spotify],"auto"),spotify);
+    assert.equal(selectSession([{...spotify,current:false},rustify],"auto","Spotify").player,"Spotify");
+    assert.equal(selectSession([{...spotify,current:false},rustify],"auto"),rustify);
+});
+test("A pinned player never borrows the other session", () => {
+    const paused = {...rustify,status:"Paused"};
+    assert.equal(selectSession([paused,spotify],"Rustify"),paused);
+    assert.equal(selectSession([rustify,spotify],"Spotify"),spotify);
+    assert.equal(selectSession([rustify],"Spotify"),undefined);
+    assert.equal(selectSession([spotify],"Rustify"),undefined);
+    assert.equal(selectSession([{...spotify,status:"Stopped"}],"auto"),undefined);
+    assert.equal(selectSession([],"auto"),undefined);
+});
+test("Position follows pause, seek and the track bounds", () => {
+    assert.equal(position(spotify,500,650),4150);
+    assert.equal(position({...spotify,status:"Paused"},500,650),3650);
+    assert.equal(position({...rustify,positionMs:200},100,-650),0);
+    assert.equal(position(rustify,7000,0),9000);
 });

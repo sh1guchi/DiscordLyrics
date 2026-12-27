@@ -61,7 +61,7 @@ try {
     & npm.cmd run build
     if ($LASTEXITCODE) { throw 'Vencord build failed' }
     foreach ($name in 'renderer.js','patcher.js') {
-        if (![IO.File]::ReadAllText("$source\dist\$name").Contains('getRustifyState')) { throw "Missing DiscordLyrics in $name" }
+        if (![IO.File]::ReadAllText("$source\dist\$name").Contains('getMediaState')) { throw "Missing DiscordLyrics in $name" }
     }
 } finally { Pop-Location }
 if ($BuildOnly) { Write-Host "Build OK: $source"; return }
