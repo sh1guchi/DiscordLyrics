@@ -15,7 +15,7 @@ const DEBUG_LOG_MAX_BYTES = 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10000;
 
 // Requests go through Chromium's network stack (an Electron session), not Node's fetch: Node ignores the Windows
-// system proxy, so where LRCLIB/Spicy are blocked and a VPN client works as a system proxy (Clash, v2rayN, ...),
+// system proxy, so where LRCLIB is blocked and a VPN client works as a system proxy (Clash, v2rayN, ...),
 // Discord itself loads but lyrics didn't. The session follows the system proxy like Discord does, or a proxy
 // set in the plugin settings.
 let netSession: Session | undefined;
@@ -72,38 +72,6 @@ export async function fetchJson(_: IpcMainInvokeEvent, url: string, proxy = "") 
             status: -1,
             data: { error: String(error) }
         };
-    }
-}
-
-// https://developers.spicylyrics.org/docs/reference/get.lyrics — the secret key only ever goes to api.spicylyrics.org.
-export async function fetchSpicyLyrics(_: IpcMainInvokeEvent, trackId: string, key: string, proxy = "") {
-    if (!/^[A-Za-z0-9]{22}$/.test(String(trackId))) return { status: 400, data: null };
-    if (!/^sl_sk_\S+$/.test(String(key))) return { status: 401, data: null };
-
-    try {
-        const response = await fetchWithTimeout(`https://api.spicylyrics.org/v1/lyrics/${trackId}`, {
-            headers: {
-                Accept: "application/json",
-                Authorization: `Bearer ${key}`,
-                "User-Agent": "DiscordLyrics (https://github.com/sh1guchi/DiscordLyrics)"
-            }
-        }, proxy);
-
-        const text = await response.text();
-        let data: unknown = null;
-        try {
-            data = text ? JSON.parse(text) : null;
-        } catch {
-            data = null;
-        }
-
-        return {
-            status: response.status,
-            data,
-            retryAfter: Number(response.headers.get("retry-after")) || undefined
-        };
-    } catch {
-        return { status: -1, data: null };
     }
 }
 
@@ -177,8 +145,8 @@ export async function searchAlbumImage(_: IpcMainInvokeEvent, title: string, art
 }
 
 // ---- Windows media watcher ----
-// One long-lived PowerShell process prints the Spotify media session as a JSON line every second, instead of
-// spawning a fresh PowerShell every poll. The position is extrapolated from LastUpdatedTime because Spotify only
+// One long-lived PowerShell process prints the Rustify media session as a JSON line every second, instead of
+// spawning a fresh PowerShell every poll. The position is extrapolated from LastUpdatedTime because Rustify only
 // refreshes the timeline every few seconds.
 
 const WINDOWS_MEDIA_SCRIPT = String.raw`
@@ -198,7 +166,7 @@ while ($true) {
   if ($manager) {
     try {
       foreach ($session in $manager.GetSessions()) {
-        if (($session.SourceAppUserModelId -as [string]) -notmatch "Spotify") { continue }
+        if (($session.SourceAppUserModelId -as [string]) -notmatch "(^|[\\/!])Rustify([.]exe)?$") { continue }
         $props = Await ($session.TryGetMediaPropertiesAsync()) $propsType
         if (-not $props.Title) { continue }
         $timeline = $session.GetTimelineProperties()
@@ -222,7 +190,7 @@ while ($true) {
     } catch {}
   }
   $running = [bool]$track
-  if (-not $running) { $running = [bool](Get-Process -Name Spotify -ErrorAction SilentlyContinue | Select-Object -First 1) }
+  if (-not $running) { $running = [bool](Get-Process -Name Rustify -ErrorAction SilentlyContinue | Select-Object -First 1) }
   $json = [ordered]@{ processRunning = $running; track = $track } | ConvertTo-Json -Compress
   try { [Console]::Out.WriteLine($json); [Console]::Out.Flush() } catch { exit }
   Start-Sleep -Milliseconds 1000
@@ -294,7 +262,7 @@ function startWatcher() {
     child.on("error", onGone);
 
     watcherIdleTimer ??= setInterval(() => {
-        if (Date.now() - watcherWantedAt > WATCHER_IDLE_MS) stopWindowsSpotifyWatcher();
+        if (Date.now() - watcherWantedAt > WATCHER_IDLE_MS) stopRustifyWatcher();
     }, 10000);
 }
 
@@ -308,7 +276,7 @@ function scheduleWatcherRestart() {
     }, delay);
 }
 
-export function stopWindowsSpotifyWatcher() {
+export function stopRustifyWatcher() {
     if (watcherIdleTimer) clearInterval(watcherIdleTimer);
     if (watcherRestartTimer) clearTimeout(watcherRestartTimer);
     watcherIdleTimer = undefined;
@@ -325,7 +293,7 @@ export function stopWindowsSpotifyWatcher() {
     }
 }
 
-export function getWindowsSpotifyState() {
+export function getRustifyState() {
     if (process.platform !== "win32") return { ready: true, ageMs: 0, processRunning: false, track: null };
 
     watcherWantedAt = Date.now();

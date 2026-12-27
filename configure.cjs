@@ -1,0 +1,14 @@
+const fs = require("node:fs");
+const path = process.argv[2];
+const settings = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, "utf8").replace(/^\uFEFF/, "")) : {};
+settings.autoUpdate = false;
+settings.plugins ??= {};
+const plugin = settings.plugins.DiscordLyrics ??= {};
+plugin.enabled = true;
+plugin.enableRpc ??= true;
+plugin.rpcName ??= "Spotify";
+plugin.rpcListenButton ??= true;
+plugin.rpcShowPluginButton ??= true;
+const tmp = path + "." + process.pid + ".tmp";
+fs.writeFileSync(tmp, JSON.stringify(settings, null, 4), {flag: "wx"});
+fs.renameSync(tmp, path);
