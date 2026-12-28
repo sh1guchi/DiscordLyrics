@@ -20,7 +20,7 @@ const Native = (VencordNative.pluginHelpers.DiscordLyrics ?? VencordNative.plugi
 
 const DEFAULT_SETTINGS = {
     player: "auto",
-    lyricOffsetMs: 650,
+    lyricOffsetMs: 0,
     updateIntervalMs: 250,
     maxStatusLength: 128,
     fontStyle: "normal",
@@ -39,7 +39,7 @@ const DEFAULT_SETTINGS = {
     debugLogging: false
 } as const;
 
-const RELEASE_VERSION = "1.0.6-dual.1";
+const RELEASE_VERSION = "1.0.6-dual.2";
 
 type FontStyleId =
     | "normal"
@@ -266,12 +266,17 @@ function resetPluginDefaults() {
 const settings = definePluginSettings({
     player: {
         type: OptionType.SELECT,
-        description: "Источник музыки. Авто выбирает играющий плеер, при одновременном воспроизведении — активный в Windows.",
+        description: "Источник музыки. Авто выбирает играющий плеер, при двух сессиях — плеер со звуком, затем активный в Windows.",
         options: [
             { label: "Авто · Rustify / Spotify", value: "auto", default: true },
             { label: "Только Rustify", value: "Rustify" },
             { label: "Только Spotify", value: "Spotify" }
         ]
+    },
+    lyricOffsetMs: {
+        type: OptionType.NUMBER,
+        description: "Сдвиг текста в мс. Если строки спешат, поставь −250. Если отстают, попробуй 250. Ноль — по таймкодам.",
+        default: DEFAULT_SETTINGS.lyricOffsetMs
     },
     fontStyle: {
         type: OptionType.SELECT,
@@ -900,12 +905,12 @@ function getCurrentTrack(): NormalizedTrack | undefined {
     const track = {
         id: "", title: cleanText(media.title), artist: cleanText(media.artist), album: cleanText(media.album),
         albumImage: "", contentType: "track", description: "", durationMs: Number(media.durationMs) || 0,
-        progressMs: position(media, age, getLyricOffsetMs()), isPlaying: media.status === "Playing"
+        progressMs: position(media, age), isPlaying: media.status === "Playing"
     };
     if (media.player === "Spotify" && !track.durationMs && matchControls(track, SpotifyStore.track)) {
         track.durationMs = SpotifyStore.track?.duration ?? 0;
         if (SpotifyStore.isPlaying === track.isPlaying)
-            track.progressMs = Math.max(0, SpotifyStore.position + getLyricOffsetMs());
+            track.progressMs = Math.max(0, SpotifyStore.position);
     }
     if (selectedPlayer !== media.player) {
         selectedPlayer = media.player;
@@ -1375,9 +1380,9 @@ function activeLine(index: number): LyricMoment {
 function lyricAt(progressMs: number): LyricMoment | undefined {
     if (!lyrics.length) return undefined;
 
-    // Intro: "..." only if it's at least 3 s long (like Spicy); otherwise the first line shows right away.
+    // Do not display the first line before its timestamp, even for short intros.
     if (progressMs < lyrics[0].timeMs) {
-        return settings.store.showWaitingDots && lyrics[0].timeMs >= INTERLUDE_MIN_MS ? { kind: "interlude" } : activeLine(0);
+        return { kind: "interlude" };
     }
 
     let low = 0;
@@ -1454,13 +1459,14 @@ function tick() {
         return;
     }
 
-    const moment = lyricAt(track.progressMs);
+    const lyricTime = track.progressMs + getLyricOffsetMs();
+    const moment = lyricAt(lyricTime);
     if (moment?.kind === "line") {
-        setProfileStatus(lyricPageForStatus(moment.line, track.progressMs));
+        setProfileStatus(lyricPageForStatus(moment.line, lyricTime));
         return;
     }
     if (moment?.kind === "interlude") {
-        setProfileStatus(getWaitingStatus());
+        setProfileStatus(settings.store.showWaitingDots ? getWaitingStatus() : "");
         return;
     }
 
