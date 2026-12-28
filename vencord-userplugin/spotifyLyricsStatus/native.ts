@@ -159,6 +159,48 @@ function Await($Operation, [Type]$ResultType) {
 }
 $managerType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
 $propsType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
+# Core Audio peak levels only. No audio samples are captured.
+$meterReady = $false
+$lastAudible = ""
+$holdUntil = 0
+try {
+  Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Collections.Generic;
+[ComImport,Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class Enumerator {}
+[ComImport,Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface Devices { void Skip(); void GetDefaultAudioEndpoint(int flow,int role,out Device device); }
+[ComImport,Guid("D666063F-1587-4E43-81F1-B948E807363F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface Device { void Activate(ref Guid iid,int ctx,IntPtr p,[MarshalAs(UnmanagedType.IUnknown)]out object result); }
+[ComImport,Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface Manager { void S1();void S2();void GetSessionEnumerator(out Sessions list); }
+[ComImport,Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface Sessions {void GetCount(out int n);void GetSession(int i,[MarshalAs(UnmanagedType.IUnknown)]out object s);}
+[ComImport,Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface Control {void State(out int state);void S2();void S3();void S4();void S5();void S6();void S7();void S8();void S9();void S10();void S11();void ProcessId(out uint pid);}
+[ComImport,Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface Meter { void GetPeakValue(out float peak); }
+public static class AudioCheck {
+ public static string Active(){
+ var e=(Devices)new Enumerator();Device d;e.GetDefaultAudioEndpoint(0,1,out d);
+ Guid iid=typeof(Manager).GUID; object m;d.Activate(ref iid,23,IntPtr.Zero,out m);
+ Sessions list;((Manager)m).GetSessionEnumerator(out list);int n;list.GetCount(out n);
+ var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+ for(int i=0;i<n;i++){object s;list.GetSession(i,out s);
+ try{uint pid;int state;((Control)s).ProcessId(out pid);((Control)s).State(out state);
+ if(pid==0||state!=1)continue;
+ string name=System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+ if(!name.Equals("Spotify",StringComparison.OrdinalIgnoreCase)&&!name.Equals("Rustify",StringComparison.OrdinalIgnoreCase))continue;
+ float peak;((Meter)s).GetPeakValue(out peak);
+ if(peak>0.00001f)names.Add(name);
+ }catch{}finally{Marshal.ReleaseComObject(s);}}
+ Marshal.ReleaseComObject(list);Marshal.ReleaseComObject(m);Marshal.ReleaseComObject(d);Marshal.ReleaseComObject(e);
+ return names.Count==1?System.Linq.Enumerable.First(names):"";
+ }}
+'@
+  $meterReady = $true
+} catch {}
 $manager = $null
 try { $manager = Await ($managerType::RequestAsync()) $managerType } catch {}
 while ($true) {
@@ -200,6 +242,15 @@ while ($true) {
   } else {
     try { $manager = Await ($managerType::RequestAsync()) $managerType } catch {}
   }
+  if ($meterReady -and @($tracks | Where-Object { $_.status -eq "Playing" }).Count -gt 1) {
+    $audible = ""
+    try { $audible = [AudioCheck]::Active() } catch {}
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ($audible) { $lastAudible = $audible; $holdUntil = $now + 4000 }
+    if ($now -lt $holdUntil) {
+      foreach ($track in $tracks) { $track["audible"] = ($track.player -eq $lastAudible) }
+    }
+  } else { $holdUntil = 0 }
   $spotifyRunning = $false
   if (-not ($tracks | Where-Object { $_.player -eq "Spotify" -or $_.status -eq "Playing" })) { $spotifyRunning = [bool](Get-Process -Name Spotify -ErrorAction SilentlyContinue | Select-Object -First 1) }
   $json = [ordered]@{ sessions = $tracks; spotifyRunning = $spotifyRunning } | ConvertTo-Json -Compress -Depth 4

@@ -64,3 +64,13 @@ test("Position follows pause, seek and the track bounds", () => {
     assert.equal(position({...rustify,positionMs:200},100,-650),0);
     assert.equal(position(rustify,7000,0),9000);
 });
+
+test("Spotify Connect can report a position ahead of the actual audio", () => {
+    const local = {...rustify, audible:true, durationMs:141426, positionMs:20377};
+    const remote = {...spotify, title:local.title, durationMs:141426, positionMs:21683};
+    const both = [remote, local];
+    assert.equal(position(selectSession(both,"auto","Spotify"),100),20477);
+    assert.equal(selectSession(both,"Spotify"),remote);
+    assert.equal(selectSession([{...remote,audible:true,current:false},{...local,audible:false,current:true}],"auto").player,"Spotify");
+    assert.equal(selectSession([remote,{...local,status:"Paused"}],"auto"),remote);
+});

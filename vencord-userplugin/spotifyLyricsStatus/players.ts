@@ -5,6 +5,7 @@ export type Mode = Player | "auto";
 export interface Session {
     player: Player;
     current: boolean;
+    audible?: boolean;
     title: string;
     artist: string;
     album: string;
@@ -20,7 +21,8 @@ export function selectSession(sessions: Session[], mode: Mode, previous?: Player
         if (mode !== "auto" && mode !== session.player) continue;
         if (!session.title?.trim() || !["Playing", "Paused"].includes(session.status)) continue;
         // A paused or unrelated foreground player must never hide playing music.
-        const rank = (session.status === "Playing" ? 8 : 0)
+        const rank = (session.status === "Playing" ? 16 : 0)
+            + (session.audible ? 8 : 0)
             + (session.current ? 4 : 0)
             + (session.player === previous ? 2 : 0)
             + (session.player === "Rustify" ? 1 : 0);
@@ -32,7 +34,7 @@ export function selectSession(sessions: Session[], mode: Mode, previous?: Player
     return best;
 }
 
-export function position(session: Session, age: number, offset: number) {
+export function position(session: Session, age: number, offset = 0) {
     const ms = session.positionMs + (session.status === "Playing" ? Math.max(0, age) : 0) + offset;
     return Math.max(0, session.durationMs > 0 ? Math.min(ms, session.durationMs) : ms);
 }
