@@ -426,10 +426,19 @@ fn main() -> eframe::Result {
         let ok = install(tx, args.iter().any(|a| a == "--latest"), true).unwrap_or(false);
         std::process::exit(if ok { 0 } else { 1 });
     }
+    let icon = image::load_from_memory(include_bytes!("../DiscordLyrics.ico"))
+        .expect("Invalid embedded icon")
+        .into_rgba8();
+    let (width, height) = icon.dimensions();
     eframe::run_native(
         "DiscordLyrics Setup",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
+                .with_icon(IconData {
+                    rgba: icon.into_raw(),
+                    width,
+                    height,
+                })
                 .with_inner_size([870., 496.])
                 .with_resizable(false),
             ..Default::default()
