@@ -10,6 +10,7 @@ import { readCache, saveCache, clearDisk } from "./cache";
 import { extras, checkedSettings, formatLine, parseLrc, revealed, shouldRepairEcho, roomForRepair, matchesDuration, statusToRestore } from "./extras";
 import * as db from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
+import { fromConnect } from "./platforms";
 import { SpotifyStore } from "@plugins/spotifyControls/SpotifyStore";
 import { applyFontStyle, shortenToWords } from "./fonts";
 import { type Player, PlaybackClock, position, selectSession, type Session } from "./players";
@@ -45,7 +46,7 @@ const DEFAULT_SETTINGS = {
     debugLogging: false
 } as const;
 
-const RELEASE_VERSION = "2.1.1";
+const RELEASE_VERSION = "2.2.0";
 
 type FontStyleId =
     | "normal"
@@ -145,8 +146,13 @@ interface MediaState {
     ageMs?: number;
     sessions?: Session[];
     spotifyRunning?: boolean;
+    connectFallback?: boolean;
+    helper?: string;
 }
 
+// Only one tab per origin should write the account's custom status.
+let webAbort: AbortController | undefined;
+let releaseTab: (() => void) | undefined;
 let startedAtMs=0;
 let interval: ReturnType<typeof setInterval> | undefined;
 let mediaState: MediaState = {};
@@ -334,7 +340,7 @@ function panelApi() {
         version: RELEASE_VERSION, cfg,
         fonts: FONT_OPTIONS.map(o=>[o.value,o.label+" · "+applyFontStyle("Ёжик",o.value)]),
         view:()=>({
-            track:getCurrentTrack(), source:lyricSource, status:suspended ? getCurrentCustomStatusText() : lastStatusText, card:rpcShown,
+            track:getCurrentTrack(), source:lyricSource, helper:mediaState.helper, status:suspended ? getCurrentCustomStatusText() : lastStatusText, card:rpcShown,
             art:cachedArt || artUrl, title:lastCard?.details, subtitle:lastCard?.state,
             buttons:lastCard?.buttons, urls:lastCard?.metadata?.button_urls
         }),
@@ -863,6 +869,7 @@ async function cacheArt(url:string,key:string) {
     const cached=await readCache<string>("image:"+url);
     if(cached){ if(artUrl===url)cachedArt=cached; return; }
     try {
+        if (!Native?.coverBytes) return;
         const bytes=await Native.coverBytes(url,getLyricsProxy());
         if(bytes){ if(artUrl===url)cachedArt=bytes; await saveCache("image:"+url,bytes); }
     } catch { /* Remote image remains available. */ }
@@ -911,6 +918,11 @@ function requestFallbackAlbumImage(track: NormalizedTrack) {
 
 async function pollMedia() {
     const now = Date.now();
+    if (IS_WEB) {
+        mediaState = { ready: true, connectFallback: true };
+        mediaReceivedAt = now;
+        return;
+    }
     if (mediaPollInFlight || now - lastMediaPollAt < MEDIA_POLL_INTERVAL_MS || !Native?.getMediaState) return;
     const generation = watcherGeneration;
     mediaPollInFlight = true;
@@ -930,19 +942,18 @@ async function pollMedia() {
 function getCurrentTrack(): NormalizedTrack | undefined {
     let age = Date.now() - mediaReceivedAt;
     if (age >= MEDIA_STATE_FRESH_MS) return;
-    const choice = settings.store.player;
+    const choice = IS_WEB ? "auto" : settings.store.player;
     const mode = choice === "Rustify" || choice === "Spotify" ? choice : "auto";
     const sessions = mediaState.sessions ?? [];
     let media = selectSession(sessions, mode, selectedPlayer);
-    // Discord can see Spotify Connect even when Windows has no timeline.
-    // A real Spotify session or a playing Rustify session always wins.
-    if (mode !== "Rustify" && mediaState.spotifyRunning && !sessions.some(s => s.player === "Spotify" || s.status === "Playing")) {
+    // Connect does not reliably identify the local app. Never override a local
+    // session or an explicitly pinned Rustify player with remote playback.
+    const windowsConnect = mediaState.spotifyRunning && !sessions.some(s => s.player === "Spotify" || s.status === "Playing");
+    if (mode !== "Rustify" && (windowsConnect || (mediaState.connectFallback && !sessions.length))) {
         const t = SpotifyStore.track;
-        if (t?.name && SpotifyStore.isPlaying && SpotifyStore.position < t.duration && (!media || !matchControls(media, t))) {
-            media = {
-                player: "Spotify", current: true, title: t.name, artist: t.artists.map(a => a.name).join(", "),
-                album: t.album?.name ?? "", status: "Playing", positionMs: SpotifyStore.position, durationMs: t.duration
-            };
+        const remote = fromConnect(t, SpotifyStore.isPlaying, SpotifyStore.position);
+        if (remote && (!media || !matchControls(media, t)) && (remote.status === "Playing" || mediaState.connectFallback)) {
+            media = remote;
             age = 0;
         }
     }
@@ -1141,7 +1152,7 @@ async function loadLyrics(track: NormalizedTrack) {
         if (!loaded) {
             source="LRCLIB";
             loaded=await fetchLrclibLyrics(track).catch(()=>({lines:[]}));
-            if (!loaded.lines.length && settings.store.usePlainLyricsFallback && settings.store.ovh) {
+            if (!loaded.lines.length && settings.store.usePlainLyricsFallback && settings.store.ovh && Native?.plainLyrics) {
                 source="lyrics.ovh";
                 const result=await Native.plainLyrics(firstArtist(track.artist),track.title,getLyricsProxy());
                 if (result) loaded={lines:parsePlainLyrics(result,track.durationMs)};
@@ -1560,11 +1571,26 @@ function clearStatusForShutdown() {
     clearRpc();
 }
 
+function beginPlayback() {
+    window.addEventListener("beforeunload", clearStatusForShutdown);
+    window.addEventListener("pagehide", clearStatusForShutdown);
+    restartTimer();
+    logStatusUserSettings();
+    // Clear legacy local cards only. Recovery checks ownership before touching the status.
+    rpcShown = true;
+    clearRpc();
+    FluxDispatcher.dispatch({ type: "LOCAL_ACTIVITY_UPDATE", activity: null, socketId: STATUS_SOCKET_ID });
+    startedAtMs=Date.now();
+    snapshotReady=false;
+    tick();
+    showToast({ text: settings.store.language==="ru"?"DiscordLyrics запущен":"DiscordLyrics started", variant: "success" });
+}
+
 updatePluginAuthor();
 
 export default definePlugin({
     name: "DiscordLyrics",
-    description: "Sets your profile status to synced Rustify or Spotify lyrics (Windows) and shows a Spotify song RPC.",
+    description: "Sets your profile status to synced Rustify or Spotify lyrics and shows a Spotify song RPC.",
     authors: [pluginAuthor],
     tags: ["Media"],
     dependencies: ["UserSettingsAPI", "SpotifyControls"],
@@ -1572,21 +1598,25 @@ export default definePlugin({
 
     start() {
         updatePluginAuthor();
-        window.addEventListener("beforeunload", clearStatusForShutdown);
-        window.addEventListener("pagehide", clearStatusForShutdown);
-        restartTimer();
-        logStatusUserSettings();
-        // Clear legacy local cards only. Recovery checks ownership before touching the status.
-        rpcShown = true;
-        clearRpc();
-        FluxDispatcher.dispatch({ type: "LOCAL_ACTIVITY_UPDATE", activity: null, socketId: STATUS_SOCKET_ID });
-        startedAtMs=Date.now();
-        snapshotReady=false;
-        tick();
-        showToast({ text: settings.store.language==="ru"?"DiscordLyrics запущен":"DiscordLyrics started", variant: "success" });
+        if (IS_WEB && navigator.locks) {
+            const controller = webAbort = new AbortController();
+            void navigator.locks.request("DiscordLyrics:writer", { signal: controller.signal }, async () => {
+                if (controller.signal.aborted) return;
+                const closed = new Promise<void>(resolve => { releaseTab = resolve; });
+                beginPlayback();
+                await closed;
+            }).catch(error => {
+                if (!controller.signal.aborted) console.warn("[DiscordLyrics] Tab lock failed", error);
+            });
+        } else beginPlayback();
     },
 
     stop() {
+        webAbort?.abort();
+        webAbort = undefined;
+        releaseTab?.();
+        releaseTab = undefined;
+        if (!interval) return;
         clearTimeout(boundaryTimer);
         if (interval) clearInterval(interval);
         if (remoteStatusTimer) clearTimeout(remoteStatusTimer);

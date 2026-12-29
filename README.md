@@ -1,6 +1,6 @@
 # DiscordLyrics
 
-Строка песни из **Spotify** или [Rustify](https://github.com/Davidonchik/rustify) в личном статусе Discord. В карточке «Слушает Spotify» видны обложка, исполнитель и прогресс трека. Для Windows 10/11 и настольного Discord Stable.
+Строка песни из **Spotify** или [Rustify](https://github.com/Davidonchik/rustify) в личном статусе Discord. В карточке «Слушает Spotify» видны обложка, исполнитель и прогресс трека. Основной клиент — Vencord. Проект развивается независимо от исходного репозитория.
 
 <p align="center">
   <picture>
@@ -9,7 +9,21 @@
   </picture>
 </p>
 
-## Установка и обновление
+## Скачать
+
+| Платформа | Файл | Источник воспроизведения |
+| --- | --- | --- |
+| Windows 10/11 x64 | [Установщик](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyricsSetup.exe) | Rustify и Spotify через медиасессии Windows |
+| Linux · тестовая версия | [Архив](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyrics-Linux-macOS.tar.gz) | MPRIS через playerctl |
+| macOS · тестовая версия | [Архив](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyrics-Linux-macOS.tar.gz) | Системный плеер через media-control |
+| Chromium · тестовая версия | [Расширение](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyrics-Chromium.zip) | Spotify Controls в Discord |
+| Firefox · тестовая версия | [Расширение](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyrics-Firefox.zip) | Spotify Controls в Discord |
+| Браузер со скриптами | [Userscript](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyrics.user.js) | Spotify Controls в Discord |
+| BetterDiscord · эксперимент | [Плагин](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/SpotifyLyricsStatus.plugin.js) | Строка статуса Spotify и локального Rustify на Windows |
+
+[Проверка на Linux и macOS](TESTING.md) · [Инструкции для браузера](#браузер) · [Все релизы](https://github.com/sh1guchi/DiscordLyrics/releases)
+
+## Windows
 
 **[Скачать DiscordLyricsSetup.exe](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyricsSetup.exe)** · [Все релизы](https://github.com/sh1guchi/DiscordLyrics/releases)
 
@@ -34,23 +48,47 @@
 
 **Если уже стоит другой мод или своя сборка с плагинами**, используй [ручную сборку](#ручная-сборка). Автоматическая установка заменяет стандартную сборку Vencord, сохраняет резервную копию в `%LOCALAPPDATA%\DiscordLyrics\backup-*` и отключает автообновление Vencord, чтобы не потерять плагин.
 
-## Выбор плеера
+## Linux и macOS
+
+Скачай архив из таблицы, включи музыку и выполни в каталоге загрузок
+
+```sh
+tar -xzf DiscordLyrics-Linux-macOS.tar.gz
+cd DiscordLyrics
+sh install-unix.sh --check
+```
+
+На Linux установи [playerctl](https://github.com/altdesktop/playerctl), на macOS — [media-control](https://github.com/ungive/media-control). Закрой Discord Stable и запусти `sh install-unix.sh` без sudo. Включи DiscordLyrics в настройках Vencord и перезапусти Discord. Подробности и откат описаны в [инструкции тестировщика](TESTING.md).
+
+Скрипт заменяет стандартную сборку Vencord и сохраняет резервную копию. При обновлении распакуй свежий архив в пустой каталог и повтори установку. Для своей сборки используй раздел «Ручная сборка». В режиме «Авто» при отсутствии локального плеера доступен Spotify Connect. Клиенты под Linux и macOS пока не проверены на реальных системах.
+
+## Браузер
+
+Сборки содержат Vencord с плагином. Отключи другие экземпляры Vencord в этом браузере и выбери один вариант.
+
+- Chrome, Edge, Brave или Vivaldi — распакуй ZIP, открой страницу расширений, включи режим разработчика и загрузи папку с manifest.json как распакованное расширение.
+- Firefox — открой `about:debugging#/runtime/this-firefox`, выбери временную загрузку дополнения и укажи manifest.json из распакованного архива. После перезапуска потребуется загрузить его снова.
+- Userscript — импортируй файл в Tampermonkey. При ограничениях браузера попробуй расширение.
+
+Открой Discord Web, подключи Spotify в разделе «Интеграции» и проверь, что Spotify Controls видит трек и позицию. Включи DiscordLyrics в Plugins и перезагрузи вкладку. Для Rustify включи Spotify Connect. Источник доступен только при передаче трека в Discord. Прямого доступа к системному плееру, настольному прокси и резервному поиску lyrics.ovh в браузере нет. Видимость Rich Presence и точность в фоновых вкладках зависят от клиента. Используй один клиент для обновления статуса.
+
+## Выбор плеера на компьютере
 
 Открой **Настройки → Vencord → Plugins → DiscordLyrics → Текст → Плеер**.
 
 | Режим | Как выбирается трек |
 | --- | --- |
-| **Авто** (по умолчанию) | Играющий плеер имеет приоритет над приостановленным. Если оба показывают воспроизведение, приоритет получает плеер со звуком на устройстве вывода по умолчанию. Если определить его не удалось, используется активная медиасессия Windows. Если Windows выбрала другое приложение, остаётся предыдущий плеер, а при первом запуске — Rustify. |
+| **Авто** (по умолчанию) | Играющий плеер имеет приоритет над приостановленным. На Windows, если оба показывают воспроизведение, приоритет получает плеер со звуком на устройстве вывода по умолчанию. Если определить его не удалось, используется активная медиасессия Windows. Если Windows выбрала другое приложение, остаётся предыдущий плеер, а при первом запуске — Rustify. |
 | **Только Rustify** | Плагин игнорирует воспроизведение Spotify. |
 | **Только Spotify** | Плагин игнорирует воспроизведение Rustify. Поддерживаются настольный клиент Spotify и версия из Microsoft Store. |
 
-Режим можно менять без перезапуска Discord. Веб-плеер в браузере не используется как источник.
+Режим можно менять без перезапуска Discord. В браузере выбор плеера скрыт.
 
 ## Как это работает
 
-- **Spotify или Rustify** передаёт название, исполнителя, паузу и позицию через медиасессию Windows.
+- **Spotify или Rustify** передаёт название, исполнителя, паузу и позицию через медиасессию ОС или Spotify Connect.
 - **LRCLIB** получает данные трека для поиска текста. Если нет таймкодов, можно включить приблизительную синхронизацию.
-- **Spotify Controls** даёт обложку и прямую ссылку при совпадении трека. Если данных нет, плагин ищет обложку в iTunes, а кнопка «Listen on Spotify» открывает поиск. Для прямых ссылок подключи Spotify к Discord. Если используешь Rustify, включи в нём Spotify Connect.
+- **Spotify Controls** даёт обложку и прямую ссылку при совпадении трека. Если данных нет, настольный плагин ищет обложку в iTunes, а кнопка «Listen on Spotify» открывает поиск. Для прямых ссылок подключи Spotify к Discord. Если используешь Rustify, включи в нём Spotify Connect.
 - **Using DiscordLyrics** ведёт на [этот репозиторий](https://github.com/sh1guchi/DiscordLyrics). Обе кнопки отключаются независимо. В собственном профиле Discord может скрывать кнопки.
 
 Открой **Настройки → Vencord → Plugins → DiscordLyrics**. Здесь можно менять сдвиг текста, стиль, длину строки, поведение на паузе, обложку и кнопки. Сдвиг `lyricOffsetMs` по умолчанию равен 0. Значение −250 задержит строки на четверть секунды, а 250 покажет их раньше. Таймер карточки при этом не меняется. Для недоступных в Unicode кириллических начертаний используются подчёркивания, интервалы и декоративные символы. В списке стилей есть русские примеры.
@@ -91,6 +129,12 @@ pnpm inject
 
 Сборка установщика на Windows — `cargo build --release --locked --manifest-path installer/Cargo.toml`. Проверка встроенного плагина без установки — `DiscordLyricsSetup.exe --build-only`. Журнал находится в `%LOCALAPPDATA%\DiscordLyrics\setup.log`.
 
-Для BetterDiscord сохранён отдельный `SpotifyLyricsStatus.plugin.js` с прежним источником Spotify. Он устанавливается через `.\install.ps1 -Target BetterDiscord`. Автовыбор двух плееров доступен в версии для Vencord.
+Для Linux и macOS в релизе использована команда `pnpm build --standalone --disable-updater`, для браузера — `pnpm buildWeb --standalone --disable-updater`. [Версия Vencord](https://github.com/Vendicated/Vencord/tree/39263b01c71bc93d0c31dab5df4d28dfc99f29aa) и исходники сборки приложены к релизу. При сборке из архива без Git задай переменные окружения `VENCORD_HASH=39263b0` и `VENCORD_REMOTE=Vendicated/Vencord`. Чтобы упаковать браузерные файлы с отдельными именем, ID и иконкой, запусти из каталога DiscordLyrics `node package-web.mjs ../Vencord ./release` после сборки Vencord.
 
-Форк [MallyDev2/DiscordLyrics](https://github.com/MallyDev2/DiscordLyrics). [История изменений](CHANGES.md) · [Лицензия](LICENSE)
+## BetterDiscord
+
+Скачай `SpotifyLyricsStatus.plugin.js` из таблицы, положи в каталог Plugins BetterDiscord и включи DiscordLyrics. В Windows также доступна команда `.\install.ps1 -Target BetterDiscord`. Устанавливай отдельно от Vencord. Локальный Rustify требует доступа BetterDiscord к Node.js и PowerShell. Если он недоступен, останется источник Spotify от Discord. Эта версия меняет личный статус без восстановления предыдущего текста. Карточка, дополнительные настройки и предпросмотр пока доступны только в Vencord. Проверен код выбора трека, работа в самом BetterDiscord ещё требует тестирования.
+
+## Авторы и лицензия
+
+Проект основан на коде [MallyDev2/DiscordLyrics](https://github.com/MallyDev2/DiscordLyrics). [Vencord](https://github.com/Vendicated/Vencord) разрабатывают Vendicated и участники проекта. Сборки DiscordLyrics выпускаются независимо. [История изменений](CHANGES.md) · [GPL-3.0](LICENSE)

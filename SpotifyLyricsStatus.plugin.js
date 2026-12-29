@@ -1,12 +1,13 @@
 /**
  * @name DiscordLyrics
- * @author mally (personal build)
- * @description Sets your Discord custom status to the current synced lyric from Spotify, or a pause status when playback stops.
- * @version 1.0.6-personal.1
- * @source https://github.com/MallyDev2/DiscordLyrics
+ * @author mally, sh1guchi
+ * @description Sets your Discord custom status to the current synced lyric from Spotify or Rustify (Windows), or a pause status when playback stops.
+ * @version 1.1.0
+ * @source https://github.com/sh1guchi/DiscordLyrics
  */
 
-const { spawn } = require("child_process");
+let spawn;
+try { ({ spawn } = require("child_process")); } catch { /* Spotify state is still available. */ }
 
 const DEFAULT_SETTINGS = {
     pausedPrefix: "⏸ Pause - ",
@@ -30,7 +31,7 @@ const CONFIG = {
     lastKnownTrackMs: 30 * 60 * 1000
 };
 
-// Long-lived watcher: one PowerShell process that prints the Spotify media session as a JSON line every second,
+// Long-lived watcher: one PowerShell process that prints the best supported media session as a JSON line every second,
 // instead of spawning a fresh PowerShell every poll. The position is extrapolated from LastUpdatedTime because
 // Spotify only refreshes the timeline every few seconds.
 const WINDOWS_MEDIA_SCRIPT = String.raw`
@@ -47,14 +48,21 @@ $manager = $null
 try { $manager = Await ($managerType::RequestAsync()) $managerType } catch {}
 while ($true) {
   $track = $null
+  $best = -1
   if ($manager) {
     try {
       foreach ($session in $manager.GetSessions()) {
-        if (($session.SourceAppUserModelId -as [string]) -notmatch "Spotify") { continue }
+        $app = $session.SourceAppUserModelId -as [string]
+        $rustify = $app -match "(^|[\\/!])Rustify([.]exe)?$"
+        if (!$rustify -and $app -notmatch "(^|[\\/!])Spotify([.]exe)?$|^SpotifyAB[.]SpotifyMusic_") { continue }
         $props = Await ($session.TryGetMediaPropertiesAsync()) $propsType
         if (-not $props.Title) { continue }
         $timeline = $session.GetTimelineProperties()
         $status = $session.GetPlaybackInfo().PlaybackStatus.ToString()
+        if ($status -notin @("Playing","Paused")) { continue }
+        $score = 2 * [int]($status -eq "Playing") + [int]$rustify
+        if ($score -le $best) { continue }
+        $best = $score
         $position = $timeline.Position.TotalMilliseconds
         if ($status -eq "Playing" -and $timeline.LastUpdatedTime.Year -gt 2000) {
           $position += ([DateTimeOffset]::UtcNow - $timeline.LastUpdatedTime).TotalMilliseconds
@@ -69,12 +77,11 @@ while ($true) {
           positionMs = [int64][math]::Max(0, $position)
           durationMs = [int64][math]::Max(0, $duration)
         }
-        break
       }
     } catch {}
   }
   $running = [bool]$track
-  if (-not $running) { $running = [bool](Get-Process -Name Spotify -ErrorAction SilentlyContinue | Select-Object -First 1) }
+  if (-not $running) { $running = [bool](Get-Process -Name Spotify,Rustify -ErrorAction SilentlyContinue | Select-Object -First 1) }
   $json = [ordered]@{ processRunning = $running; track = $track } | ConvertTo-Json -Compress
   try { [Console]::Out.WriteLine($json); [Console]::Out.Flush() } catch { exit }
   Start-Sleep -Milliseconds 1000
@@ -84,7 +91,7 @@ while ($true) {
 module.exports = class DiscordLyrics {
     constructor(meta) {
         this.name = "DiscordLyrics";
-        this.version = meta?.version || "1.0.6-personal.1";
+        this.version = meta?.version || "1.1.0";
         this.settings = { ...DEFAULT_SETTINGS, ...(BdApi.Data.load(this.name, "settings") || {}) };
         this.lyricsCache = new Map();
         this.shutdownHandler = () => this.clearStatusForShutdown();
@@ -101,6 +108,7 @@ module.exports = class DiscordLyrics {
         this.fetchController = null;
         this.lastStatus = null;
         this.lastStatusSentAt = 0;
+        this.lastWriteAt = 0;
         this.statusCooldownUntil = 0;
         this.statusInFlight = false;
         this.lastKnownTrack = null;
@@ -125,7 +133,7 @@ module.exports = class DiscordLyrics {
         window.addEventListener("pagehide", this.shutdownHandler);
         this.interval = setInterval(() => this.tick(), CONFIG.tickMs);
         this.tick();
-        BdApi.showToast("DiscordLyrics started", { type: "success" });
+        (BdApi.UI ?? BdApi).showToast("DiscordLyrics started", { type: "success" });
     }
 
     stop() {
@@ -137,7 +145,7 @@ module.exports = class DiscordLyrics {
         window.removeEventListener("pagehide", this.shutdownHandler);
         this.clearStatusForShutdown();
         this.resetState();
-        BdApi.showToast("DiscordLyrics stopped", { type: "info" });
+        (BdApi.UI ?? BdApi).showToast("DiscordLyrics stopped", { type: "info" });
     }
 
     clearStatusForShutdown() {
@@ -205,6 +213,9 @@ module.exports = class DiscordLyrics {
 
     // Returns a track, null when nothing is playing, or undefined when the answer isn't known yet.
     getCurrentTrack() {
+        const local = spawn && globalThis.process?.platform === "win32" && this.settings.windowsMediaFallback;
+        const windowsTrack = local ? this.getWindowsTrack() : null;
+        if (windowsTrack?.isPlaying) return windowsTrack;
         const stateTrack = this.trackFromSpotifyState();
         if (stateTrack) return this.rememberTrack(stateTrack);
 
@@ -214,9 +225,8 @@ module.exports = class DiscordLyrics {
             if (track.title && track.artist) return this.rememberTrack(track);
         }
 
-        if (process.platform !== "win32" || !this.settings.windowsMediaFallback) return null;
+        if (!local) return null;
 
-        const windowsTrack = this.getWindowsTrack();
         if (windowsTrack) return windowsTrack;
         if (this.isWindowsWatcherWarmingUp()) return undefined;
 
@@ -597,12 +607,17 @@ module.exports = class DiscordLyrics {
 
     async setCustomStatus(text, force = false) {
         const status = this.trimStatus(text);
+        if (!status) {
+            if (!this.lastStatus) return;
+            const current = this.getCurrentCustomStatusText();
+            if (current !== this.lastStatus) return;
+        }
         const now = Date.now();
 
         if (!force) {
             if (this.statusInFlight) return;
 
-            if (status === this.lastStatus) {
+            if (status === this.lastStatus && now - this.lastWriteAt < 600000) {
                 // Same status as last time: only re-send if Discord shows something else, and at most every 30 s.
                 if (now - this.lastStatusSentAt < CONFIG.statusResyncMs) return;
                 const actual = this.getCurrentCustomStatusText();
@@ -619,13 +634,14 @@ module.exports = class DiscordLyrics {
 
         this.statusInFlight = true;
         this.lastStatus = status;
+        this.lastWriteAt = now;
         this.lastStatusSentAt = now;
         this.statusCooldownUntil = now + CONFIG.statusMinIntervalMs;
 
         try {
             await this.HTTP.patch({
                 url: "/users/@me/settings",
-                body: { custom_status: status ? { text: status, expires_at: null } : null }
+                body: { custom_status: status ? { text: status, expires_at: new Date(now + 15 * 60 * 1000).toISOString() } : null }
             });
         } catch (error) {
             const retryAfter = Number(error?.body?.retry_after ?? error?.retryAfter);
@@ -699,7 +715,7 @@ module.exports = class DiscordLyrics {
             field("Pause prefix", "pausedPrefix", "text"),
             field("No-lyrics prefix", "noLyricsPrefix", "text"),
             field("Lyric offset (ms)", "lyricOffsetMs", "number", "Positive shows lines earlier, negative later."),
-            field("Use Windows media info when Discord has no Spotify data", "windowsMediaFallback", "checkbox"),
+            field("Prefer local Rustify or Spotify playback on Windows", "windowsMediaFallback", "checkbox"),
             version
         );
         return panel;
