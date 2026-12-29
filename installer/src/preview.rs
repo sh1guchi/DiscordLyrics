@@ -180,7 +180,11 @@ fn request(base: &str, pairs: &[(&str, &str)]) -> Result<Value, String> {
     ureq::get(url.as_str())
         .header(
             "User-Agent",
-            "DiscordLyrics/2.1.2 (github.com/sh1guchi/DiscordLyrics)",
+            concat!(
+                "DiscordLyrics/",
+                env!("CARGO_PKG_VERSION"),
+                " (github.com/sh1guchi/DiscordLyrics)"
+            ),
         )
         .config()
         .timeout_global(Some(Duration::from_secs(8)))
