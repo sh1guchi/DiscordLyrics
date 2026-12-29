@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod preview;
 use eframe::egui::*;
 use std::{
     fs,
@@ -10,8 +11,8 @@ use std::{
     thread,
     time::Duration,
 };
-const MINT: Color32 = Color32::from_rgb(112, 229, 190);
-const DARK: Color32 = Color32::from_rgb(18, 21, 28);
+const ACCENT: Color32 = Color32::from_rgb(32, 88, 224);
+const PAPER: Color32 = Color32::from_rgb(241, 245, 255);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 enum Event {
     Step(usize),
@@ -92,6 +93,7 @@ fn install(tx: Sender<Event>, latest: bool, test: bool) -> io::Result<bool> {
 }
 #[derive(Default)]
 struct App {
+    preview: preview::Preview,
     en: bool,
     step: usize,
     waiting: bool,
@@ -138,13 +140,14 @@ impl eframe::App for App {
         let en = self.en;
         let t = |a: &'static str, b: &'static str| if en { b } else { a };
         CentralPanel::default()
-            .frame(Frame::new().fill(DARK))
+            .frame(Frame::new().fill(PAPER))
             .show(ctx, |ui| {
+                self.preview.draw(ui, en);
                 let p = ui.painter().clone();
-                let fg = Color32::from_rgb(241, 245, 252);
-                let muted = Color32::from_rgb(168, 179, 199);
-                let panel = Color32::from_rgb(28, 33, 45);
-                let edge = Color32::from_rgb(48, 55, 72);
+                let fg = Color32::from_rgb(21, 33, 63);
+                let muted = Color32::from_rgb(73, 91, 128);
+                let panel = Color32::from_rgb(255, 255, 255);
+                let edge = Color32::from_rgb(216, 227, 253);
                 let text = |x, y, align, label: &str, size, bold, color| {
                     let font = if bold {
                         FontFamily::Name("heading".into())
@@ -164,7 +167,7 @@ impl eframe::App for App {
                         let tint = if resp.is_pointer_button_down_on() {
                             0.88
                         } else if resp.hovered() || resp.has_focus() {
-                            1.2
+                            0.94
                         } else {
                             1.
                         };
@@ -183,17 +186,17 @@ impl eframe::App for App {
                         );
                         resp.clicked()
                     };
-                p.rect_filled(box_at(26., 26., 50., 50.), 15, MINT);
+                p.rect_filled(box_at(26., 26., 50., 50.), 15, ACCENT);
                 for (i, h) in [10., 23., 32., 18., 11.].into_iter().enumerate() {
-                    p.rect_filled(box_at(37. + 6. * i as f32, 51. - h / 2., 4., h), 2, DARK);
+                    p.rect_filled(box_at(37. + 6. * i as f32, 51. - h / 2., 4., h), 2, PAPER);
                 }
                 text(90., 37., left, "DiscordLyrics", 26., true, fg);
                 p.rect_filled(
                     box_at(261., 27., 56., 23.),
                     7,
-                    Color32::from_rgb(27, 54, 54),
+                    Color32::from_rgb(217, 229, 255),
                 );
-                text(289., 37., mid, &format!("v{VERSION}"), 12., true, MINT);
+                text(289., 37., mid, &format!("v{VERSION}"), 12., true, ACCENT);
                 text(
                     91.,
                     65.,
@@ -230,9 +233,9 @@ impl eframe::App for App {
                         edge
                     } else {
                         Color32::from_rgb(
-                            (97. + 61. * u) as u8,
-                            (227. - 71. * u) as u8,
-                            (191. + 64. * u) as u8,
+                            (30. + 108. * u) as u8,
+                            (90. + 25. * u) as u8,
+                            (237. + 18. * u) as u8,
                         )
                     };
                     p.rect_filled(box_at(26. + 5. * i as f32, 113. - h / 2., 3., h), 2, color);
@@ -251,26 +254,26 @@ impl eframe::App for App {
                     let done = self.done == Some(true) || self.step > i + 1;
                     let active = self.step == i + 1 && !done;
                     let color = if active && self.done == Some(false) {
-                        Color32::LIGHT_RED
+                        Color32::from_rgb(188, 41, 68)
                     } else if active || done {
-                        MINT
+                        ACCENT
                     } else {
                         muted
                     };
                     if i < 3 {
                         p.line_segment(
                             [pos2(57., y + 14.), pos2(57., y + 30.)],
-                            Stroke::new(1.5_f32, if done { MINT } else { edge }),
+                            Stroke::new(1.5_f32, if done { ACCENT } else { edge }),
                         );
                     }
-                    p.circle_filled(pos2(57., y), 13., if done { MINT } else { edge });
+                    p.circle_filled(pos2(57., y), 13., if done { ACCENT } else { edge });
                     if active {
                         p.circle_stroke(pos2(57., y), 13., Stroke::new(1.5_f32, color));
                     }
                     if done {
                         p.add(Shape::line(
                             vec![pos2(52., y), pos2(56., y + 4.), pos2(63., y - 4.)],
-                            Stroke::new(2_f32, DARK),
+                            Stroke::new(2_f32, PAPER),
                         ));
                     } else {
                         text(57., y - 1., mid, &(i + 1).to_string(), 13., true, color);
@@ -285,7 +288,7 @@ impl eframe::App for App {
                         if active { color } else { fg },
                     );
                     if active && busy {
-                        ui.put(box_at(451., y - 9., 18., 18.), Spinner::new().color(MINT));
+                        ui.put(box_at(451., y - 9., 18., 18.), Spinner::new().color(ACCENT));
                     }
                 }
                 let (line1, line2, c) = if self.waiting {
@@ -298,7 +301,7 @@ impl eframe::App for App {
                             "Установка продолжится автоматически.",
                             "Setup will continue automatically.",
                         ),
-                        MINT,
+                        ACCENT,
                     )
                 } else if let Some(ok) = self.done {
                     if ok {
@@ -308,7 +311,7 @@ impl eframe::App for App {
                                 "Ready! Open Discord and play music.",
                             ),
                             "",
-                            MINT,
+                            ACCENT,
                         )
                     } else {
                         (
@@ -317,7 +320,7 @@ impl eframe::App for App {
                                 "Setup failed. Open the log for details.",
                             ),
                             "",
-                            Color32::LIGHT_RED,
+                            Color32::from_rgb(188, 41, 68),
                         )
                     }
                 } else if busy {
@@ -352,7 +355,7 @@ impl eframe::App for App {
                         t("Установка…", "Installing…"),
                         16.,
                         true,
-                        MINT,
+                        ACCENT,
                     );
                 } else {
                     if btn(
@@ -360,8 +363,8 @@ impl eframe::App for App {
                         "install",
                         box_at(26., 424., 182., 46.),
                         t("Установить", "Install"),
-                        MINT,
-                        DARK,
+                        ACCENT,
+                        PAPER,
                     ) {
                         self.start(false);
                     }
@@ -427,13 +430,13 @@ fn main() -> eframe::Result {
         "DiscordLyrics Setup",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
-                .with_inner_size([520., 496.])
+                .with_inner_size([870., 496.])
                 .with_resizable(false),
             ..Default::default()
         },
         Box::new(|cc| {
             setup_fonts(&cc.egui_ctx);
-            cc.egui_ctx.set_visuals(Visuals::dark());
+            cc.egui_ctx.set_visuals(Visuals::light());
             Ok(Box::new(App::default()))
         }),
     )
