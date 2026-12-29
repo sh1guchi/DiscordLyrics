@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { applyFontStyle, shortenToWords } from "../vencord-userplugin/spotifyLyricsStatus/fonts.ts";
 import { matchControls, rpcButtons } from "../vencord-userplugin/spotifyLyricsStatus/presence.ts";
 
-import { position, selectSession } from "../vencord-userplugin/spotifyLyricsStatus/players.ts";
+import { PlaybackClock, position, selectSession } from "../vencord-userplugin/spotifyLyricsStatus/players.ts";
 
 const song = {title: "Ёлки / Lights", artist: "Группа, Guest", durationMs: 155000};
 const id = "0123456789ABCDEFGHIJKL";
@@ -73,4 +73,16 @@ test("Spotify Connect can report a position ahead of the actual audio", () => {
     assert.equal(selectSession(both,"Spotify"),remote);
     assert.equal(selectSession([{...remote,audible:true,current:false},{...local,audible:false,current:true}],"auto").player,"Spotify");
     assert.equal(selectSession([remote,{...local,status:"Paused"}],"auto"),remote);
+});
+
+test("jitter cannot rewind a line, but seeks, pauses, repeats and source changes work", () => {
+    const clock = new PlaybackClock();
+    const read = (ms, playing=true, id="a") => clock.read(id,ms,playing);
+    assert.deepEqual([10010, 9970, 10020, 8000, 0].map(x => read(x)), [10010,10010,10020,8000,0]);
+    assert.equal(read(1300),1300);
+    assert.equal(read(1100,false),1100);
+    assert.equal(read(1050),1050);
+    assert.equal(read(990,true,"b"),990);
+    clock.reset();
+    assert.equal(read(900,true,"b"),900);
 });

@@ -82,3 +82,19 @@ export function checkedSettings(data: any, defaults: Record<string, any>, styles
     if (!Object.keys(result).length) throw Error("Empty");
     return result;
 }
+
+// Only repair a known stale echo. New lines, manual edits and pending writes take precedence.
+export function shouldRepairEcho(desired: string, sent: string, current: any, recent: ReadonlySet<string>,
+    pending: boolean, repaired: boolean) {
+    return !!desired && desired === sent && !pending && !repaired && current?.text !== desired
+        && !!current?.text && recent.has(current.text) && !current.emojiName && !Number(current.emojiId);
+}
+
+export function matchesDuration(durationMs: number, seconds?: number) {
+    return !durationMs || !seconds || Math.abs(durationMs - seconds * 1000) <= 3000;
+}
+
+// A repair consumes a normal write slot. Leave that slot for the next lyric when close.
+export function roomForRepair(remainingMs: number, waitMs: number, intervalMs: number) {
+    return remainingMs > Math.max(0, waitMs) + intervalMs + 50;
+}

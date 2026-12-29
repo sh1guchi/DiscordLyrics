@@ -13,6 +13,10 @@
 
 **[Скачать DiscordLyricsSetup.exe](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyricsSetup.exe)** · [Все релизы](https://github.com/sh1guchi/DiscordLyrics/releases)
 
+<p align="center">
+  <img src="assets/DiscordLyrics-setup.jpg" width="522" alt="Установщик DiscordLyrics для Windows с кнопками «Установить», «Обновить» и «Журнал»">
+</p>
+
 1. Запусти установщик и нажми **Установить**. Внутри находится версия плагина из этого релиза.
 2. Когда установщик попросит, закрой Discord через значок в трее. Дождись сообщения «Готово».
 3. Открой Discord и включи музыку. Плагин включится автоматически.

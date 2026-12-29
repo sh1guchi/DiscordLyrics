@@ -220,9 +220,10 @@ while ($true) {
         $timeline = $session.GetTimelineProperties()
         if (!$timeline) { continue }
         $status = $session.GetPlaybackInfo().PlaybackStatus.ToString()
+        $sampled = [DateTimeOffset]::UtcNow
         $position = $timeline.Position.TotalMilliseconds
         if ($status -eq "Playing" -and $timeline.LastUpdatedTime.Year -gt 2000) {
-          $position += ([DateTimeOffset]::UtcNow - $timeline.LastUpdatedTime).TotalMilliseconds
+          $position += ($sampled - $timeline.LastUpdatedTime).TotalMilliseconds
         }
         $duration = $timeline.EndTime.TotalMilliseconds
         if ($duration -gt 0 -and $position -gt $duration) { $position = $duration }
@@ -233,6 +234,7 @@ while ($true) {
           artist = $props.Artist
           album = $props.AlbumTitle
           status = $status
+          sampledAtMs = $sampled.ToUnixTimeMilliseconds()
           positionMs = [int64][math]::Max(0, $position)
           durationMs = [int64][math]::Max(0, $duration)
         }
@@ -255,7 +257,7 @@ while ($true) {
   if (-not ($tracks | Where-Object { $_.player -eq "Spotify" -or $_.status -eq "Playing" })) { $spotifyRunning = [bool](Get-Process -Name Spotify -ErrorAction SilentlyContinue | Select-Object -First 1) }
   $json = [ordered]@{ sessions = $tracks; spotifyRunning = $spotifyRunning } | ConvertTo-Json -Compress -Depth 4
   try { [Console]::Out.WriteLine($json); [Console]::Out.Flush() } catch { exit }
-  Start-Sleep -Milliseconds 1000
+  Start-Sleep -Milliseconds 500
 }
 `;
 

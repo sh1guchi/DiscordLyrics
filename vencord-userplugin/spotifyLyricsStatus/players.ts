@@ -11,6 +11,7 @@ export interface Session {
     album: string;
     status: string;
     positionMs: number;
+    sampledAtMs?: number;
     durationMs: number;
 }
 
@@ -37,4 +38,18 @@ export function selectSession(sessions: Session[], mode: Mode, previous?: Player
 export function position(session: Session, age: number, offset = 0) {
     const ms = session.positionMs + (session.status === "Playing" ? Math.max(0, age) : 0) + offset;
     return Math.max(0, session.durationMs > 0 ? Math.min(ms, session.durationMs) : ms);
+}
+
+// Ignore tiny backward corrections at line boundaries. A real seek, restart or
+// pause takes effect immediately, without accumulating a permanent offset.
+export class PlaybackClock {
+    private key = "";
+    private last = 0;
+    reset() { this.key = ""; this.last = 0; }
+    read(key: string, ms: number, playing: boolean) {
+        if (playing && this.key === key && ms < this.last && this.last - ms < 500)
+            return this.last;
+        this.key = playing ? key : "";
+        return this.last = ms;
+    }
 }
