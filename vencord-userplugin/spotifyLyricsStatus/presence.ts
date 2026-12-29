@@ -32,7 +32,14 @@ export function matchControls(song: Song, controls?: ControlsTrack | null) {
     };
 }
 
-export function rpcButtons(song: Song, id: string | undefined, listen: boolean, credit: boolean) {
+export function rpcButtons(song: Song, id: string | undefined, listen: boolean, credit: boolean, options: { listenLabel?:string; listenUrl?:string; projectLabel?:string; projectUrl?:string; } = {}) {
+    function link(value:string|undefined, fallback:string) {
+        try {
+            const url=new URL(value || "");
+            if(url.protocol==="https:" && !url.username && !url.password && url.href.length<=512)return url.href;
+        } catch { /* Use default */ }
+        return fallback;
+    }
     const buttons: string[] = [];
     const urls: string[] = [];
     if (listen) {
@@ -43,12 +50,12 @@ export function rpcButtons(song: Song, id: string | undefined, listen: boolean, 
             if (prefix.length + query.length + encoded.length > 512) break;
             query += encoded;
         }
-        buttons.push("Listen on Spotify");
-        urls.push(id ? `https://open.spotify.com/track/${id}` : prefix + query);
+        buttons.push(Array.from(options.listenLabel?.trim() || "Listen on Spotify").slice(0,32).join(""));
+        urls.push(link(options.listenUrl,id ? `https://open.spotify.com/track/${id}` : prefix + query));
     }
     if (credit) {
-        buttons.push("Using DiscordLyrics");
-        urls.push(repository);
+        buttons.push(Array.from(options.projectLabel?.trim() || "Using DiscordLyrics").slice(0,32).join(""));
+        urls.push(link(options.projectUrl,repository));
     }
     return buttons.length ? { buttons, metadata: { button_urls: urls } } : {};
 }

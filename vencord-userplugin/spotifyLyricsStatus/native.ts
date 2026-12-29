@@ -380,3 +380,23 @@ export async function logDebug(_: IpcMainInvokeEvent, message: string) {
 
     await appendFile(debugLogPath, `${new Date().toISOString()} ${message}\n`, "utf8");
 }
+
+export async function plainLyrics(_: IpcMainInvokeEvent, artist: string, title: string, proxy = "") {
+    if (!artist || !title) return "";
+    try {
+        const res = await fetchWithTimeout(`https://api.lyrics.ovh/v1/${encodeURIComponent(artist)}/${encodeURIComponent(title)}`,{ redirect:"error" },proxy);
+        if (!res.ok) return "";
+        const data = await res.json() as { lyrics?: string; };
+        return typeof data.lyrics === "string" ? data.lyrics.slice(0, 100000) : "";
+    } catch { return ""; }
+}
+
+export async function coverBytes(_: IpcMainInvokeEvent, url: string, proxy = "") {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" || !/^(i\.scdn\.co|is\d+-ssl\.mzstatic\.com)$/.test(parsed.host)) return "";
+    const res = await fetchWithTimeout(url,{redirect:"error"},proxy);
+    const mime = res.headers.get("content-type")?.split(";")[0];
+    if (!res.ok || !mime || !/^image\/(jpeg|png|webp)$/.test(mime) || Number(res.headers.get("content-length")) > 1000000) return "";
+    const buffer = Buffer.from(await res.arrayBuffer());
+    return buffer.length<=1000000 ? `data:${mime};base64,${buffer.toString("base64")}` : "";
+}

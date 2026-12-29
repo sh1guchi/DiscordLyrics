@@ -2,7 +2,9 @@
 param(
     [ValidateSet('Vencord','Equicord','BetterDiscord')][string]$Target = 'Vencord',
     [string]$SourcePath,
-    [switch]$BuildOnly
+    [switch]$BuildOnly,
+    [switch]$Gui,
+    [switch]$Latest
 )
 $ErrorActionPreference = 'Stop'
 if ($Target -ne 'Vencord' -or $SourcePath) {
@@ -52,7 +54,17 @@ $pkg = Get-Content "$source\package.json" -Raw | ConvertFrom-Json
 if ($pkg.packageManager -notmatch '^pnpm@\d+\.\d+\.\d+(\+sha[0-9]+\.[a-f0-9]+)?$') { throw 'Unsupported package manager' }
 $manager = $pkg.packageManager.Split('+')[0]
 New-Item -ItemType Directory -Path "$source\src\userplugins" -Force | Out-Null
-Copy-Item -LiteralPath "$PSScriptRoot\vencord-userplugin\spotifyLyricsStatus" -Destination "$source\src\userplugins" -Recurse
+$plugin = "$PSScriptRoot\vencord-userplugin\spotifyLyricsStatus"
+if ($Latest) {
+    $tag = (Invoke-RestMethod "https://api.github.com/repos/sh1guchi/DiscordLyrics/releases/latest").tag_name
+    if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw 'Invalid release tag' }
+    Write-Host "DiscordLyrics $tag"
+    New-Item -ItemType Directory -Path "$build\release" | Out-Null
+    Get-Archive "https://codeload.github.com/sh1guchi/DiscordLyrics/zip/refs/tags/$tag" "$build\plugin.zip"
+    Expand-Source "$build\plugin.zip" "$build\release"
+    $plugin = "$build\release\vencord-userplugin\spotifyLyricsStatus"
+}
+Copy-Item -LiteralPath $plugin -Destination "$source\src\userplugins" -Recurse
 Write-Host "[3/4] Building Vencord $($pkg.version) using $manager"
 Push-Location $source
 try {
@@ -77,6 +89,12 @@ $settings = Join-Path $v 'settings\settings.json'
 $backup = Join-Path $base ("backup-" + (Get-Date -Format yyyyMMdd-HHmmss))
 $wasRunning = Get-Process -Name Discord -ErrorAction SilentlyContinue
 while (Get-Process -Name Discord -ErrorAction SilentlyContinue) {
+    if ($Gui) {
+        Write-Host '[waiting]'
+        while (Get-Process -Name Discord -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 1 }
+        Write-Host '[resuming]'
+        break
+    }
     Read-Host 'Quit Discord from the system tray, then press Enter' | Out-Null
 }
 function Test-StandardLoader {
