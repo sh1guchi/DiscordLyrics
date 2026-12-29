@@ -14,8 +14,10 @@
 **[Скачать DiscordLyricsSetup.exe](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyricsSetup.exe)** · [Все релизы](https://github.com/sh1guchi/DiscordLyrics/releases)
 
 <p align="center">
-  <img src="assets/DiscordLyrics-setup.jpg" width="522" alt="Установщик DiscordLyrics для Windows с кнопками «Установить», «Обновить» и «Журнал»">
+  <img src="assets/DiscordLyrics-setup.jpg" width="872" alt="Установщик DiscordLyrics с предпросмотром статуса, обложки и прогресса трека из Rustify">
 </p>
+
+Чтобы увидеть пример профиля Discord, включи трек в Rustify или Spotify. Установщик берёт обложку и позицию из Windows, а для поиска текста отправляет LRCLIB название трека, исполнителя, альбом и длительность. Предпросмотр работает без запуска Discord и не меняет статус. Установить плагин можно и без музыки.
 
 1. Запусти установщик и нажми **Установить**. Внутри находится версия плагина из этого релиза.
 2. Когда установщик попросит, закрой Discord через значок в трее. Дождись сообщения «Готово».
