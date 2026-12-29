@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { ChildProcess, spawn } from "child_process";
+import { mprisFormat, parseMac, parseMpris } from "./platforms";
+import { existsSync } from "fs";
+import { ChildProcess, execFile, spawn } from "child_process";
 import { IpcMainInvokeEvent, type Session, session } from "electron";
 import { appendFile, mkdir, rename, stat } from "fs/promises";
 import { join } from "path";
 
-const appDataDir = join(process.env.APPDATA ?? join(process.env.USERPROFILE ?? process.cwd(), "AppData", "Roaming"), "DiscordLyrics");
+const appDataDir = join(process.env.APPDATA || process.env.XDG_STATE_HOME || join(process.env.HOME ?? process.cwd(), ".local", "state"), "DiscordLyrics");
 const debugLogPath = join(appDataDir, "debug.log");
 const DEBUG_LOG_MAX_BYTES = 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10000;
@@ -357,8 +359,27 @@ export function stopMediaWatcher() {
     }
 }
 
+// Only fixed executables and arguments. Player metadata never enters a shell.
+let retryHelperAt = 0;
+function portableState(mac: boolean) {
+    const helper = mac ? "media-control" : "playerctl";
+    if (Date.now() < retryHelperAt) return { ready: true, ageMs: 0, sessions: [], connectFallback: true, helper };
+    const dirs = mac ? ["/opt/homebrew/bin", "/usr/local/bin"] : ["/usr/bin", "/usr/local/bin"];
+    const command = dirs.map(dir => join(dir, helper)).find(path => existsSync(path)) ?? helper;
+    const args = mac ? ["get", "--now", "--no-artwork"] :
+        ["--all-players", "--player=rustify,spotify", "--format", mprisFormat, "metadata"];
+    return new Promise<object>(resolve => {
+        execFile(command, args, { timeout: 2500, maxBuffer: 128 * 1024, encoding: "utf8" }, (error, output) => {
+            const missing = (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+            if (missing) retryHelperAt = Date.now() + 30000;
+            const sessions = error ? [] : mac ? parseMac(output) : parseMpris(output);
+            resolve({ ready: true, ageMs: 0, sessions, connectFallback: true, helper: missing ? helper : undefined });
+        });
+    });
+}
+
 export function getMediaState() {
-    if (process.platform !== "win32") return { ready: true, ageMs: 0, sessions: [], spotifyRunning: false };
+    if (process.platform !== "win32") return portableState(process.platform === "darwin");
 
     watcherWantedAt = Date.now();
     startWatcher();

@@ -87,7 +87,9 @@ export function Panel({api}: {api:any}) {
             </>:<span>{track?tr("Карточка скрыта","Activity hidden"):tr("Включи музыку для предпросмотра","Play music for a live preview")}</span>}
         </div>
         <div style={row}>{(en?["Lyrics","Activity","Data"]:["Текст","Карточка","Данные"]).map((t,i)=><React.Fragment key={t}>{button(t,()=>setPage(i),i===page)}</React.Fragment>)}</div>
-        {groups[page].map(([key,ru,eng])=><label key={key} style={row}><span>{tr(ru,eng)}</span>{field(key)}</label>)}
+        {IS_WEB && <span>{tr("Источник в браузере — Spotify Controls. Подключи Spotify к Discord.", "Browser playback uses Spotify Controls. Connect Spotify to Discord.")}</span>}
+        {view.helper && <span>{tr("Для локального плеера установи", "Install for local playback:")} {view.helper}</span>}
+        {groups[page].filter(([key]) => !IS_WEB || !["player","lyricsProxy","debugLogging","ovh"].includes(key)).map(([key,ru,eng])=><label key={key} style={row}><span>{tr(ru,eng)}</span>{field(key)}</label>)}
         {page===2&&<>
             <div style={row}>{button(tr("Загрузить LRC","Import LRC"),()=>pick(true))}{button(tr("Убрать LRC","Remove LRC"),async()=>{if(track){await api.removeLocal(track);setNote(tr("Локальный текст удалён","Local lyrics removed"));}})}{button(tr("Очистить кеш","Clear cache"),async()=>{await api.clear();setNote(tr("Кеш очищен","Cache cleared"));})}</div>
             <div style={row}>{button(tr("Экспорт JSON","Export JSON"),api.save)}{button(tr("Импорт JSON","Import JSON"),()=>pick())}{button(tr("Сброс","Reset"),()=>{if(confirm(tr("Сбросить настройки?","Reset settings?"))){api.reset();setDraft({});}})}</div>

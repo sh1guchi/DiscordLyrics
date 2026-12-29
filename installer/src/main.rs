@@ -40,6 +40,7 @@ fn files(root: &std::path::Path) -> io::Result<()> {
         "presence.ts",
         "fonts.ts",
         "players.ts",
+        "platforms.ts",
         "extras.ts",
         "panel.tsx",
         "cache.ts"
