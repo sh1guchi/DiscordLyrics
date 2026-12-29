@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import { saveFile } from "@utils/web";
+import { Panel } from "./panel";
+import { readCache, saveCache, clearDisk } from "./cache";
+import { extras, checkedSettings, formatLine, parseLrc, revealed, statusToRestore } from "./extras";
+import * as db from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { SpotifyStore } from "@plugins/spotifyControls/SpotifyStore";
 import { applyFontStyle, shortenToWords } from "./fonts";
@@ -19,6 +24,7 @@ import { ApplicationAssetUtils, FluxDispatcher, React, showToast, UserSettingsAc
 const Native = (VencordNative.pluginHelpers.DiscordLyrics ?? VencordNative.pluginHelpers.SpotifyLyricsStatus) as PluginNative<typeof import("./native")>;
 
 const DEFAULT_SETTINGS = {
+    ...extras,
     player: "auto",
     lyricOffsetMs: 0,
     updateIntervalMs: 250,
@@ -39,7 +45,7 @@ const DEFAULT_SETTINGS = {
     debugLogging: false
 } as const;
 
-const RELEASE_VERSION = "1.0.6-dual.2";
+const RELEASE_VERSION = "2.1.0";
 
 type FontStyleId =
     | "normal"
@@ -141,6 +147,7 @@ interface MediaState {
     spotifyRunning?: boolean;
 }
 
+let startedAtMs=0;
 let interval: ReturnType<typeof setInterval> | undefined;
 let mediaState: MediaState = {};
 let mediaReceivedAt = 0;
@@ -168,6 +175,43 @@ let statusExpiresAt = 0;
 
 // Last non-empty text we put into the custom status: only that may be cleared on our own, never a status the user set.
 let lastSentStatusText = "";
+let ownerId = "";
+let previousStatus: any;
+const recentLines = new Set<string>();
+function rememberLine(line: string) {
+    if (!line) return;
+    recentLines.delete(line);
+    recentLines.add(line);
+    if (recentLines.size > 128) recentLines.delete(recentLines.values().next().value!);
+}
+let suspended = false;
+let snapshotReady = false;
+let recovery: Promise<void> | undefined;
+function backupKey() { return "DiscordLyrics:original:"+ownerId; }
+async function recover() {
+    const id=UserStore.getCurrentUser()?.id;
+    if(!id || !getStatusSetting("customStatus"))return;
+    if(ownerId===id && snapshotReady)return;
+    ownerId=id;
+    recentLines.clear();
+    suspended=false;
+    pendingRemoteStatusText=lastStatusText="";
+    const saved=await db.get<any>(backupKey()).catch(()=>undefined);
+    if(ownerId!==id)return;
+    const actual=getCurrentCustomStatusText();
+    if(saved && (actual===saved.sent || (actual && actual===saved.prior))) {
+        rememberLine(saved.prior);
+        rememberLine(saved.sent);
+        previousStatus=saved.original;
+        lastSentStatusText=actual;
+        lastRemoteStatusText=actual;
+    } else {
+        previousStatus=undefined;
+        lastSentStatusText="";
+        lastRemoteStatusText="";
+    }
+    snapshotReady=true;
+}
 let lastIdleStatusCheckAt = 0;
 // Is our Rich Presence card currently dispatched? Tracked separately from lastRpcKey, which gets reset to force redraws.
 let rpcShown = false;
@@ -258,133 +302,71 @@ function resetPluginDefaults() {
         (settings.store as Record<string, unknown>)[key] = value;
     });
 
-    restartTimer();
-    tick();
-    showToast({ text: "DiscordLyrics settings reset", variant: "success" });
+    if (interval) restartTimer();
+    showToast({ text: settings.store.language==="ru"?"Настройки сброшены":"DiscordLyrics settings reset", variant: "success" });
 }
 
+const configDefaults = { ...DEFAULT_SETTINGS, rpcAppId: "", lyricsProxy: "" };
 const settings = definePluginSettings({
-    player: {
-        type: OptionType.SELECT,
-        description: "Источник музыки. Авто выбирает играющий плеер, при двух сессиях — плеер со звуком, затем активный в Windows.",
-        options: [
-            { label: "Авто · Rustify / Spotify", value: "auto", default: true },
-            { label: "Только Rustify", value: "Rustify" },
-            { label: "Только Spotify", value: "Spotify" }
-        ]
-    },
-    lyricOffsetMs: {
-        type: OptionType.NUMBER,
-        description: "Сдвиг текста в мс. Если строки спешат, поставь −250. Если отстают, попробуй 250. Ноль — по таймкодам.",
-        default: DEFAULT_SETTINGS.lyricOffsetMs
-    },
-    fontStyle: {
-        type: OptionType.SELECT,
-        description: "Стиль строки. Для кириллицы показан пример оформления вместо недоступных начертаний Unicode.",
-        options: FONT_OPTIONS.map(option => ({
-            ...option,
-            label: `${option.label}  ·  ${applyFontStyle("Ёжик", option.value)}`,
-            default: option.value === DEFAULT_SETTINGS.fontStyle
-        }))
-    },
-    showWaitingDots: {
-        type: OptionType.BOOLEAN,
-        description: "Show \"...\" during instrumental breaks, like Spicy Lyrics: intros and gaps of at least 3 s between a line's end and the next line. Shorter pauses keep the line up.",
-        default: DEFAULT_SETTINGS.showWaitingDots
-    },
-    loadingText: {
-        type: OptionType.STRING,
-        description: "Text shown while lyrics load.",
-        default: DEFAULT_SETTINGS.loadingText
-    },
-    noLyricsText: {
-        type: OptionType.STRING,
-        description: "Text shown when synced lyrics are not found.",
-        default: DEFAULT_SETTINGS.noLyricsText
-    },
-    pausedPrefix: {
-        type: OptionType.STRING,
-        description: "Text before the song title while the player is paused.",
-        default: DEFAULT_SETTINGS.pausedPrefix
-    },
-    usePlainLyricsFallback: {
-        type: OptionType.BOOLEAN,
-        description: "Use unsynced lyrics if synced lyrics are missing. This is less accurate.",
-        default: DEFAULT_SETTINGS.usePlainLyricsFallback
-    },
-    enableRpc: {
-        type: OptionType.BOOLEAN,
-        description: "Show a Rich Presence card for the current Spotify song.",
-        default: DEFAULT_SETTINGS.enableRpc
-    },
-    // Not in DEFAULT_SETTINGS, so "Reset defaults" keeps it.
-    rpcAppId: {
-        type: OptionType.STRING,
-        description: "Discord application ID for the Rich Presence card (discord.com/developers/applications → New Application → Application ID). Discord hides cards without a real application. Empty = built-in ID, if this build has one.",
-        default: "",
-        onChange: () => {
-            warnedMissingAppId = false;
-            lastRpcKey = "";
-        }
-    },
-    rpcName: {
-        type: OptionType.STRING,
-        description: "Rich Presence app name.",
-        default: DEFAULT_SETTINGS.rpcName
-    },
-    rpcShowWhenPaused: {
-        type: OptionType.BOOLEAN,
-        description: "Keep the Rich Presence card visible while Spotify is paused.",
-        default: DEFAULT_SETTINGS.rpcShowWhenPaused
-    },
-    pauseClearMinutes: {
-        type: OptionType.NUMBER,
-        description: "After this many minutes on pause, clear the status and the Rich Presence card as if nothing is playing. 0 = clear right away on pause.",
-        default: DEFAULT_SETTINGS.pauseClearMinutes
-    },
-    rpcListenButton: {
-        type: OptionType.BOOLEAN,
-        description: "Кнопка «Listen on Spotify»",
-        default: DEFAULT_SETTINGS.rpcListenButton
-    },
-    rpcShowPluginButton: {
-        type: OptionType.BOOLEAN,
-        description: "Кнопка Using DiscordLyrics со ссылкой на GitHub",
-        default: DEFAULT_SETTINGS.rpcShowPluginButton
-    },
-    rpcShowAlbumArt: {
-        type: OptionType.BOOLEAN,
-        description: "Show the song cover on Rich Presence.",
-        default: DEFAULT_SETTINGS.rpcShowAlbumArt
-    },
-    lyricsProxy: {
-        type: OptionType.STRING,
-        description: "Proxy for lyrics requests. Empty = Windows system proxy, same as Discord (works with Clash, v2rayN etc. in system proxy mode). Or http://127.0.0.1:7890, socks5://127.0.0.1:1080, or \"direct\".",
-        default: ""
-    },
-    debugLogging: {
-        type: OptionType.BOOLEAN,
-        description: "Write a debug log to %APPDATA%\\DiscordLyrics\\debug.log (capped at 1 MB).",
-        default: DEFAULT_SETTINGS.debugLogging
-    },
-    activitySharingNotice: {
-        type: OptionType.COMPONENT,
-        component: ActivitySharingNotice
-    },
-    version: {
-        type: OptionType.COMPONENT,
-        component: () => React.createElement("div", {
-            style: { color: "var(--text-muted)", fontSize: "12px" }
-        }, `DiscordLyrics ${RELEASE_VERSION}`)
-    },
-    resetToDefaults: {
-        type: OptionType.COMPONENT,
-        component: () => React.createElement(Button, {
-            variant: "dangerPrimary",
-            onClick: resetPluginDefaults
-        }, "Reset DiscordLyrics Defaults")
-    }
+    ...Object.fromEntries(Object.entries(configDefaults).map(([k,v])=>[k,{type:OptionType.CUSTOM,default:v}])) as Record<keyof typeof configDefaults, { type: OptionType.CUSTOM; default: any; }>,
+    controls: { type:OptionType.COMPONENT, component:()=>React.createElement(Panel,{api:panelApi()}) },
+    activitySharingNotice: { type:OptionType.COMPONENT, component:ActivitySharingNotice }
 });
+
+let randomFont: FontStyleId = "normal";
+let lastCard: any;
+let cachedArt = "", artUrl = "";
+let lyricSource = "";
+const customKey = (t: NormalizedTrack) => "DiscordLyrics:lrc:"+trackKey(t);
+function font(): FontStyleId { return settings.store.randomStyle ? randomFont : settings.store.fontStyle; }
+
+function reloadText() {
+    fetchController?.abort();
+    lastTrackKey = loadingTrackKey = "";
+    lastPagePlan = undefined;
+    if (interval) tick();
+}
+function panelApi() {
+    const cfg=settings.store;
+    return {
+        version: RELEASE_VERSION, cfg,
+        fonts: FONT_OPTIONS.map(o=>[o.value,o.label+" · "+applyFontStyle("Ёжик",o.value)]),
+        view:()=>({
+            track:getCurrentTrack(), source:lyricSource, status:suspended ? getCurrentCustomStatusText() : lastStatusText, card:rpcShown,
+            art:cachedArt || artUrl, title:lastCard?.details, subtitle:lastCard?.state,
+            buttons:lastCard?.buttons, urls:lastCard?.metadata?.button_urls
+        }),
+        set(k:keyof typeof configDefaults,v:any) {
+            cfg[k]=v;
+            if(k==="updateIntervalMs" && interval)restartTimer();
+            if(["usePlainLyricsFallback","ovh","lyricsProxy","player"].includes(k))reloadText();
+            lastPagePlan=undefined;
+            lastRpcKey="";
+        },
+        async clear(){ await clearDisk(); lyricsCache.clear(); fallbackAlbumImageCache.clear(); cachedArt=""; },
+        reset(){ resetPluginDefaults(); reloadText(); },
+        save(){
+            const {lyricsProxy,...defaults}=configDefaults;
+            const data=Object.fromEntries(Object.keys(defaults).map(k=>[k,cfg[k as keyof typeof defaults]]));
+            saveFile(new File([JSON.stringify({version:1,settings:data},null,2)],"DiscordLyrics.json",{type:"application/json"}));
+        },
+        async removeLocal(track:NormalizedTrack){
+            if(!track)return;
+            await db.del(customKey(track)); reloadText();
+        },
+        async load(text:string,lrc:boolean,track?:NormalizedTrack){
+            if(lrc){
+                if(!track || !parseLrc(text).length)throw Error("LRC");
+                await db.set(customKey(track),text);
+            } else {
+                const {lyricsProxy,...defaults}=configDefaults;
+                Object.assign(cfg,checkedSettings(JSON.parse(text),defaults,FONT_OPTIONS.map(o=>o.value)));
+                if(interval)restartTimer();
+            }
+            lastRpcKey="";reloadText();
+        }
+    };
+}
 
 function cleanText(value: unknown) {
     return String(value ?? "").replace(/\s+/g, " ").trim();
@@ -419,8 +401,8 @@ function ActivitySharingNotice() {
             color: "var(--text-normal)"
         }
     },
-        React.createElement("div", null, "Activity Sharing is off in Discord's privacy settings, so nobody but you sees the Rich Presence card."),
-        React.createElement(Button, { onClick: () => void setting.updateSetting(true) }, "Enable Activity Sharing")
+        React.createElement("div", null, settings.store.language==="ru"?"Видимость активности отключена. Карточку видишь только ты.":"Activity sharing is disabled. Only you can see your activity."),
+        React.createElement(Button, { onClick: () => void setting.updateSetting(true) }, settings.store.language==="ru"?"Показывать активность":"Enable Activity Sharing")
     );
 }
 
@@ -450,7 +432,7 @@ function truncateStatus(value: string, fitBubble = true) {
 }
 
 function getStatusBubbleLimit() {
-    switch (settings.store.fontStyle as FontStyleId) {
+    switch (font()) {
         case "wide":
         case "fullwidth":
             return 24;
@@ -486,7 +468,7 @@ function getStatusBubbleLimit() {
 // fitBubble=false keeps up to Discord's 128-char limit instead of the ~46 chars the profile bubble fits;
 // used for lines too fast to page through, where cutting them would lose the end of the line.
 function formatStatus(value: string, styled = true, fitBubble = true) {
-    return truncateStatus(styled ? applyFontStyle(cleanText(value), settings.store.fontStyle) : value, fitBubble);
+    return truncateStatus(styled ? applyFontStyle(cleanText(value), font()) : value, fitBubble);
 }
 
 function getTickMs() {
@@ -498,11 +480,9 @@ function restartTimer() {
     interval = setInterval(tick, getTickMs());
 }
 
-// Static on purpose: the original animated "." ".." "..." every 700 ms as a local activity, and every frame was a
-// presence update to Discord's gateway (up to ~50 a minute together with lyric lines). Discord throttles those, so
-// the Rich Presence card for a new song got stuck behind them for up to a minute.
+// Animated breaks respect the normal status update interval.
 function getWaitingStatus() {
-    return "...";
+    return settings.store.animateBreaks ? ["♫","♪","♬"][Math.floor(Date.now()/1600)%3] : "...";
 }
 
 function getCurrentCustomStatusText() {
@@ -526,6 +506,7 @@ let lastStatusResyncCheckAt = 0;
 
 function ensureRemoteStatusMatches(status: string) {
     if (!status) {
+        if(lastSentStatusText && !remoteStatusInFlight) setRemoteStatus("");
         ensureRemoteStatusCleared();
         return;
     }
@@ -549,7 +530,7 @@ function ensureRemoteStatusCleared() {
 
     const actual = getCurrentCustomStatusText();
     if (!actual) {
-        lastSentStatusText = ""; // confirmed clear: from now on any status there is the user's own
+        // Keep ownership until the queued restore has finished.
         return;
     }
     if (actual !== lastSentStatusText) return;
@@ -608,6 +589,7 @@ async function flushRemoteStatus() {
     }
 
     const status = pendingRemoteStatusText;
+    if (!snapshotReady || ownerId!==UserStore.getCurrentUser()?.id) return;
     if (status === lastRemoteStatusText) return;
 
     remoteStatusInFlight = true;
@@ -616,13 +598,34 @@ async function flushRemoteStatus() {
         const customStatus = getStatusSetting("customStatus");
         if (!customStatus) throw new Error("status.customStatus setting was not found");
 
+        const current=customStatus.getSetting();
         const expires = status ? Date.now() + STATUS_EXPIRY_MS : 0;
-        const message = status ? makeCustomStatus(status, expires) : undefined;
-        await customStatus.updateSetting(message);
+        const prior=lastSentStatusText;
+        if(!status) {
+            const restore=statusToRestore(previousStatus, current, prior, Date.now(), recentLines);
+            if(restore.write) await customStatus.updateSetting(settings.store.restoreStatus && restore.value ? statusType().create(restore.value) : undefined);
+            lastSentStatusText="";
+            previousStatus=undefined;
+            suspended=false;
+            recentLines.clear();
+            await db.del(backupKey()).catch(()=>{});
+        } else {
+            const manual = !!prior && !statusToRestore(previousStatus, current, prior, Date.now(), recentLines).write;
+            if (manual !== suspended) debugLog(`custom status manual override=${manual}`);
+            suspended = manual;
+            if(suspended) { lastRemoteStatusText=status; statusExpiresAt=Date.now()+STATUS_EXPIRY_MS;return; }
+            if(!prior)previousStatus=current ? JSON.parse(JSON.stringify(current)) : undefined;
+            if(settings.store.restoreStatus) await db.set(backupKey(),{original:previousStatus,sent:status,prior}).catch(()=>{});
+            if(pendingRemoteStatusText!==status || ownerId!==UserStore.getCurrentUser()?.id)return;
+            await customStatus.updateSetting(makeCustomStatus(status,expires));
+        }
         statusExpiresAt = expires;
         debugLog(`status readback matches=${getCurrentCustomStatusText() === cleanText(status)}`);
 
-        if (status) lastSentStatusText = status;
+        if (status) {
+            rememberLine(status);
+            lastSentStatusText = status;
+        }
         lastRemoteStatusText = status;
         nextRemoteStatusAt = Date.now() + MIN_REMOTE_STATUS_INTERVAL_MS;
         debugLog(`custom status update ok "${status}"`);
@@ -632,13 +635,13 @@ async function flushRemoteStatus() {
         console.warn("[SpotifyLyricsStatus] Discord rejected custom status update", error);
     } finally {
         remoteStatusInFlight = false;
-        if (pendingRemoteStatusText !== lastRemoteStatusText) scheduleRemoteStatusFlush();
+        if (pendingRemoteStatusText !== lastRemoteStatusText && (interval || lastSentStatusText)) scheduleRemoteStatusFlush();
     }
 }
 
 // Use Discord's own message defaults, including the 64-bit emoji and expiry fields.
 // The separate statusExpiresAtMs field belongs to online/DND, not the custom text.
-function makeCustomStatus(text: string, expires: number) {
+function statusType() {
     const fieldType = (parent: any, name: string) => {
         const field = parent.fields.find((f: any) => f.localName === name);
         const getter = Object.values(field ?? {}).find(v => typeof v === "function") as (() => any) | undefined;
@@ -647,7 +650,10 @@ function makeCustomStatus(text: string, expires: number) {
     };
     const root = UserSettingsActionCreators.PreloadedUserSettingsActionCreators.ProtoClass;
     const type = fieldType(fieldType(root, "status"), "customStatus");
-    const result = type.create();
+    return type;
+}
+function makeCustomStatus(text:string,expires:number) {
+    const result = statusType().create();
     result.text = text;
     result.expiresAtMs = String(expires);
     if ("createdAtMs" in result) result.createdAtMs = String(Date.now());
@@ -759,7 +765,7 @@ function updateRpc(track: NormalizedTrack, paused = false) {
 
     if (!isActivitySharingOn() && !warnedActivitySharingOff) {
         warnedActivitySharingOff = true;
-        showToast({ text: "DiscordLyrics: Activity Sharing is off, only you can see the Rich Presence card", variant: "critical" });
+        showToast({ text: settings.store.language==="ru"?"DiscordLyrics: карточку видишь только ты. Включи отображение активности.":"DiscordLyrics: Activity Sharing is off, only you can see the Rich Presence card", variant: "critical" });
         debugLog("activity sharing (status.showCurrentGame) is off: rich presence is local-only");
     }
 
@@ -770,10 +776,15 @@ function updateRpc(track: NormalizedTrack, paused = false) {
         linked = undefined;
     }
     if (match) linked = { id: match.id || linked?.id, image: match.image || linked?.image };
-    const links = rpcButtons(track, linked?.id, settings.store.rpcListenButton, settings.store.rpcShowPluginButton);
+    const links = rpcButtons(track, linked?.id, settings.store.rpcListenButton, settings.store.rpcShowPluginButton, settings.store);
     const albumImage = settings.store.rpcShowAlbumArt
         ? linked?.image || track.albumImage || requestFallbackAlbumImage(track) || ""
         : "";
+    if (artUrl !== albumImage) {
+        artUrl = albumImage;
+        cachedArt = "";
+        if (albumImage && settings.store.diskCache) void cacheArt(albumImage, fallbackAlbumImageKey(track));
+    }
     const rpcTrack = { ...track, albumImage };
     const largeImage = getAlbumAsset(rpcTrack, appId);
     const duration = rpcTrack.durationMs;
@@ -814,6 +825,7 @@ function updateRpc(track: NormalizedTrack, paused = false) {
         activity,
         socketId: RPC_SOCKET_ID,
     });
+    lastCard = activity;
     rpcShown = true;
     debugLog(`rpc update ${paused ? "paused" : "playing"} "${track.title}" progress=${Math.round(progress)}ms duration=${duration}ms start=${startedAt || ""} image=${largeImage ?? ""}`);
 }
@@ -827,6 +839,16 @@ function fallbackAlbumImageKey(track: NormalizedTrack) {
     return `${cleanComparable(track.title)}|${cleanComparable(firstArtist(track.artist))}|${cleanComparable(track.album)}`;
 }
 
+async function cacheArt(url:string,key:string) {
+    await saveCache("cover:"+key,url);
+    const cached=await readCache<string>("image:"+url);
+    if(cached){ if(artUrl===url)cachedArt=cached; return; }
+    try {
+        const bytes=await Native.coverBytes(url,getLyricsProxy());
+        if(bytes){ if(artUrl===url)cachedArt=bytes; await saveCache("image:"+url,bytes); }
+    } catch { /* Remote image remains available. */ }
+}
+
 async function lookupFallbackAlbumImage(track: NormalizedTrack) {
     const key = fallbackAlbumImageKey(track);
     if (!key.replace(/\|/g, "")) return undefined;
@@ -835,6 +857,10 @@ async function lookupFallbackAlbumImage(track: NormalizedTrack) {
 
     const request = (async () => {
         try {
+            if (settings.store.diskCache) {
+                const hit = await readCache<string>("cover:"+key);
+                if (hit) { setBounded(fallbackAlbumImageCache,key,hit);return hit; }
+            }
             const searchAlbumImage = Native?.searchAlbumImage as ((title: string, artist: string, album: string, proxy: string) => Promise<string>) | undefined;
             const url = searchAlbumImage ? cleanText(await searchAlbumImage(track.title, track.artist, track.album, getLyricsProxy())) : undefined;
             setBounded(fallbackAlbumImageCache, key, url);
@@ -947,6 +973,8 @@ function prepareTrack(track: NormalizedTrack) {
     if (key === lastTrackKey) return false;
 
     debugLog(`track change "${track.title}"`);
+    const choices=FONT_OPTIONS.filter(o=>o.value!==randomFont);
+    randomFont = choices[Math.floor(Math.random()*choices.length)].value;
     lastTrackKey = key;
     applyLoadedLyrics({ lines: [] });
     clearProfileStatusForTrackChange();
@@ -985,29 +1013,7 @@ function nonSongStatus(track: NormalizedTrack) {
 
 // A timed blank line in LRC marks where the previous line ends (that's how LRC encodes instrumental breaks), so it
 // becomes that line's endTimeMs instead of being dropped.
-function parseSyncedLyrics(raw: string): LyricLine[] {
-    const entries = raw
-        .split(/\r?\n/)
-        .map(line => {
-            const match = line.match(/^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$/);
-            if (!match) return null;
-
-            const minutes = Number(match[1]);
-            const seconds = Number(match[2]);
-            const millis = Number((match[3] || "0").padEnd(3, "0").slice(0, 3));
-            const text = cleanText(cleanText(match[4]).replace(/\s*\[[^\]]+\]\s*/g, " "));
-            return { timeMs: minutes * 60000 + seconds * 1000 + millis, text };
-        })
-        .filter(Boolean)
-        .sort((a, b) => a!.timeMs - b!.timeMs) as LyricLine[];
-
-    return entries
-        .map((entry, i) => {
-            const next = entries[i + 1];
-            return next && !next.text ? { ...entry, endTimeMs: next.timeMs } : entry;
-        })
-        .filter(entry => entry.text);
-}
+const parseSyncedLyrics = parseLrc;
 
 function parsePlainLyrics(raw: string, durationMs: number): LyricLine[] {
     const lines = raw.split(/\r?\n/).map(cleanText).filter(Boolean);
@@ -1077,11 +1083,11 @@ async function fetchLrclibLyrics(track: NormalizedTrack): Promise<LoadedLyrics> 
     if (track.album) params.set("album_name", track.album);
     if (track.durationMs) params.set("duration", String(Math.round(track.durationMs / 1000)));
 
-    const exact = await fetchLyrics(`https://lrclib.net/api/get?${params}`);
+    const exact = await fetchLyrics(`https://lrclib.net/api/get?${params}`).catch(()=>null);
     const exactSynced = parseSyncedLyrics(exact?.syncedLyrics ?? exact?.synced_lyrics ?? "");
     if (exactSynced.length) return { lines: exactSynced };
 
-    const found = await searchLyrics(track) ?? exact;
+    const found = await searchLyrics(track).catch(()=>null) ?? exact;
     const synced = parseSyncedLyrics(found?.syncedLyrics ?? found?.synced_lyrics ?? "");
     if (synced.length || !settings.store.usePlainLyricsFallback) return { lines: synced };
 
@@ -1095,6 +1101,7 @@ function lyricsCacheKey(track: NormalizedTrack) {
 
 function applyLoadedLyrics(loaded: LoadedLyrics) {
     lyrics = loaded.lines;
+    if(!lyrics.length)lyricSource="";
 }
 
 async function loadLyrics(track: NormalizedTrack) {
@@ -1102,28 +1109,35 @@ async function loadLyrics(track: NormalizedTrack) {
     fetchController = new AbortController();
 
     const key = trackKey(track);
-    const cacheKey = lyricsCacheKey(track);
-    const cached = lyricsCache.get(cacheKey);
-    if (cached) {
-        setBounded(lyricsCache, cacheKey, cached, LYRICS_CACHE_LIMIT);
-        // Called synchronously from prepareTrack(); the caller's tick picks the lyrics up right away.
-        if (loadingTrackKey === key && key === lastTrackKey) {
-            applyLoadedLyrics(cached);
-            loadingTrackKey = "";
-        }
-        return;
-    }
-
+    const controller=fetchController;
+    const cacheKey = lyricsCacheKey(track)+":"+Math.round(track.durationMs/1000)+":"+settings.store.ovh;
     try {
-        const loaded = await fetchLrclibLyrics(track);
-        setBounded(lyricsCache, cacheKey, loaded, LYRICS_CACHE_LIMIT);
+        const custom=await db.get<string>(customKey(track)).catch(()=>undefined);
+        let loaded: LoadedLyrics | undefined = custom ? {lines:parseLrc(custom)} : lyricsCache.get(cacheKey);
+        let source=custom?"LRC":"Cache";
+        if (!loaded && settings.store.diskCache) loaded=await readCache<LoadedLyrics>("lyrics:"+cacheKey);
+        if (!loaded) {
+            source="LRCLIB";
+            loaded=await fetchLrclibLyrics(track).catch(()=>({lines:[]}));
+            if (!loaded.lines.length && settings.store.usePlainLyricsFallback && settings.store.ovh) {
+                source="lyrics.ovh";
+                const result=await Native.plainLyrics(firstArtist(track.artist),track.title,getLyricsProxy());
+                if (result) loaded={lines:parsePlainLyrics(result,track.durationMs)};
+            }
+            if (loaded.lines.length) {
+                setBounded(lyricsCache,cacheKey,loaded,LYRICS_CACHE_LIMIT);
+                if(settings.store.diskCache)void saveCache("lyrics:"+cacheKey,loaded);
+            }
+        }
+        if(controller.signal.aborted)return;
+        lyricSource=loaded.lines.length?source:"";
         if (loadingTrackKey !== key || key !== lastTrackKey) return;
 
         applyLoadedLyrics(loaded);
         loadingTrackKey = "";
         tick();
     } catch (error) {
-        if ((error as Error).name === "AbortError") return;
+        if (controller.signal.aborted || (error as Error).name === "AbortError") return;
         console.warn("[SpotifyLyricsStatus] Could not load lyrics", error);
         if (loadingTrackKey === key && key === lastTrackKey) {
             applyLoadedLyrics({ lines: [] });
@@ -1182,7 +1196,7 @@ function cleanComparable(value: unknown) {
 }
 
 function getLyricChunkLimit() {
-    switch (settings.store.fontStyle as FontStyleId) {
+    switch (font()) {
         case "wide":
             return 13;
         case "fullwidth":
@@ -1305,7 +1319,7 @@ function lyricPageForStatus(line: ActiveLyricLine, progressMs: number) {
 }
 
 function planPages(line: ActiveLyricLine): PagePlan {
-    const displayMs = lineDisplayMs(line);
+    const displayMs = Math.max(0, Math.min(120000,lineDisplayMs(line)));
     const limit = Math.max(8, getLyricChunkLimit());
     const offsetMs = Math.max(0, getStoredNumber("lyricOffsetMs", DEFAULT_SETTINGS.lyricOffsetMs));
     const key = `${line.timeMs}|${line.nextTimeMs}|${displayMs}|${limit}|${offsetMs}|${line.text}`;
@@ -1409,7 +1423,15 @@ function lyricAt(progressMs: number): LyricMoment | undefined {
 }
 
 function tick() {
+    if(!interval)return;
     void pollMedia();
+    if(!snapshotReady || ownerId!==UserStore.getCurrentUser()?.id) {
+        snapshotReady=false;
+        recovery ??= recover().catch(e=>debugLog(String(e))).finally(()=>{recovery=undefined;});
+        return;
+    }
+    if(!mediaReceivedAt && Date.now()-startedAtMs<5000)return;
+
     refreshStatusExpiry();
 
     const track = getCurrentTrack();
@@ -1462,7 +1484,11 @@ function tick() {
     const lyricTime = track.progressMs + getLyricOffsetMs();
     const moment = lyricAt(lyricTime);
     if (moment?.kind === "line") {
-        setProfileStatus(lyricPageForStatus(moment.line, lyricTime));
+        const line=moment.line;
+        const words=settings.store.revealWords && line.wordTimesMs ? revealed(line.text,line.wordTimesMs,lyricTime) : undefined;
+        const body=words===undefined ? lyricPageForStatus(line,lyricTime) : formatStatus(words,true,false);
+        setProfileStatus(body ? formatLine(settings.store.template,settings.store.emoji,body,track.title,track.artist) : "");
+
         return;
     }
     if (moment?.kind === "interlude") {
@@ -1505,14 +1531,14 @@ export default definePlugin({
         window.addEventListener("pagehide", clearStatusForShutdown);
         restartTimer();
         logStatusUserSettings();
-        // Leftovers from a previous run (plugin reload, crash): drop our card, the local status activity older
-        // versions dispatched, and the status.
+        // Clear legacy local cards only. Recovery checks ownership before touching the status.
         rpcShown = true;
         clearRpc();
         FluxDispatcher.dispatch({ type: "LOCAL_ACTIVITY_UPDATE", activity: null, socketId: STATUS_SOCKET_ID });
-        setRemoteStatus("");
+        startedAtMs=Date.now();
+        snapshotReady=false;
         tick();
-        showToast({ text: "DiscordLyrics started", variant: "success" });
+        showToast({ text: settings.store.language==="ru"?"DiscordLyrics запущен":"DiscordLyrics started", variant: "success" });
     },
 
     stop() {
