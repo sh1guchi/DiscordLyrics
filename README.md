@@ -19,7 +19,7 @@
 | Chromium · тестовая версия | [Расширение](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyrics-Chromium.zip) | Spotify Controls в Discord |
 | Firefox · тестовая версия | [Расширение](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyrics-Firefox.zip) | Spotify Controls в Discord |
 | Браузер со скриптами | [Userscript](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/DiscordLyrics.user.js) | Spotify Controls в Discord |
-| BetterDiscord · эксперимент | [Плагин](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/SpotifyLyricsStatus.plugin.js) | Строка статуса Spotify и локального Rustify на Windows |
+| BetterDiscord · эксперимент | [Плагин](https://github.com/sh1guchi/DiscordLyrics/releases/latest/download/SpotifyLyricsStatus.plugin.js) | Текст в статусе через Spotify Connect, в том числе для Rustify |
 
 [Проверка на Linux и macOS](TESTING.md) · [Инструкции для браузера](#браузер) · [Все релизы](https://github.com/sh1guchi/DiscordLyrics/releases)
 
@@ -133,7 +133,7 @@ pnpm inject
 
 ## BetterDiscord
 
-Скачай `SpotifyLyricsStatus.plugin.js` из таблицы, положи в каталог Plugins BetterDiscord и включи DiscordLyrics. В Windows также доступна команда `.\install.ps1 -Target BetterDiscord`. Устанавливай отдельно от Vencord. Локальный Rustify требует доступа BetterDiscord к Node.js и PowerShell. Если он недоступен, останется источник Spotify от Discord. Эта версия меняет личный статус без восстановления предыдущего текста. Карточка, дополнительные настройки и предпросмотр пока доступны только в Vencord. Проверен код выбора трека, работа в самом BetterDiscord ещё требует тестирования.
+Скачай `SpotifyLyricsStatus.plugin.js` из таблицы, положи в каталог Plugins BetterDiscord и включи DiscordLyrics. В Windows также доступна команда `.\install.ps1 -Target BetterDiscord`. Устанавливай отдельно от Vencord. Локальный Rustify требует доступа BetterDiscord к Node.js и PowerShell. В стандартном BetterDiscord 1.14.5 для Rustify включи Spotify Connect и привяжи Spotify к Discord. Проверь, что Discord видит текущий трек. Эта версия меняет личный статус без восстановления предыдущего текста. Карточка, дополнительные настройки и предпросмотр пока доступны только в Vencord. Проверен код выбора трека, работа в самом BetterDiscord ещё требует тестирования.
 
 ## Авторы и лицензия
 

@@ -32,3 +32,43 @@ test("BetterDiscord takes local playback ahead of remote Spotify on Windows", {s
     plugin.settings.windowsMediaFallback = false;
     assert.equal(plugin.getCurrentTrack().title,"Remote");
 });
+
+test("BetterDiscord 1.14 resolves modules without the removed byProps API", () => {
+    const plugin = fixture();
+    const http = {patch() {}, get() {}, post() {}};
+    const flux = {subscribe() {}, unsubscribe() {}, dispatch() {}};
+    const byKeys = (...keys) => m => keys.every(k => k in m);
+    const getModule = filter => [http, flux].find(filter);
+    for (const api of [
+        {getByKeys: (...keys) => getModule(byKeys(...keys))},
+        {Filters: {byKeys}},
+        {Filters: {byProps: byKeys}},
+        {}
+    ]) {
+        globalThis.BdApi = {Webpack: {getModule, getStore: () => ({}), ...api}};
+        try {
+            plugin.findModules();
+            assert.equal(plugin.HTTP, http);
+            assert.equal(plugin.FluxDispatcher, flux);
+        } finally { delete globalThis.BdApi; }
+    }
+});
+
+test("BetterDiscord uses its native network API and rejects mismatched song versions", async () => {
+    const plugin = fixture();
+    const song = {title:"Test", artist:"Singer", album:"Demo", durationMs:90000};
+    const base = {trackName:song.title, artistName:song.artist, duration:90};
+    const wrong = {...base, duration:105, syncedLyrics:"[00:00.00]Wrong"};
+    const other = {...base, artistName:"Another artist", syncedLyrics:"[00:00.00]Other"};
+    const right = {...base, syncedLyrics:"[00:00.00]First\n[00:02.30]Second"};
+    const controller = new AbortController();
+    globalThis.BdApi = {Net:{async fetch(url, options) {
+        assert.equal(options.signal,controller.signal);
+        return Response.json(url.includes("/get?") ? wrong : [wrong,other,right]);
+    }}};
+    try {
+        plugin.lyrics = await plugin.fetchLyrics(song,controller.signal);
+        assert.equal(plugin.getCurrentLyric(2299),"First");
+        assert.equal(plugin.getCurrentLyric(2300),"Second");
+    } finally { delete globalThis.BdApi; }
+});

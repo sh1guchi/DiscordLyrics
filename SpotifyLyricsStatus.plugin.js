@@ -1,8 +1,8 @@
 /**
  * @name DiscordLyrics
  * @author mally, sh1guchi
- * @description Sets your Discord custom status to the current synced lyric from Spotify or Rustify (Windows), or a pause status when playback stops.
- * @version 1.1.0
+ * @description Sets your Discord custom status to the current synced lyric from Spotify Connect or a supported local Windows session, or a pause status when playback stops.
+ * @version 1.1.1
  * @source https://github.com/sh1guchi/DiscordLyrics
  */
 
@@ -91,7 +91,7 @@ while ($true) {
 module.exports = class DiscordLyrics {
     constructor(meta) {
         this.name = "DiscordLyrics";
-        this.version = meta?.version || "1.1.0";
+        this.version = meta?.version || "1.1.1";
         this.settings = { ...DEFAULT_SETTINGS, ...(BdApi.Data.load(this.name, "settings") || {}) };
         this.lyricsCache = new Map();
         this.shutdownHandler = () => this.clearStatusForShutdown();
@@ -128,6 +128,10 @@ module.exports = class DiscordLyrics {
 
     start() {
         this.findModules();
+        if (!this.HTTP?.patch) {
+            (BdApi.UI ?? BdApi).showToast("DiscordLyrics: Discord status module unavailable", { type: "error" });
+            return;
+        }
         this.subscribeSpotifyState();
         window.addEventListener("beforeunload", this.shutdownHandler);
         window.addEventListener("pagehide", this.shutdownHandler);
@@ -160,8 +164,14 @@ module.exports = class DiscordLyrics {
         const wp = BdApi.Webpack;
         this.PresenceStore = wp.getStore?.("PresenceStore")
             || wp.getModule(m => m?.getLocalPresence && m?.getState);
-        this.HTTP = wp.getModule(wp.Filters.byProps("patch", "get", "post"));
-        this.FluxDispatcher = wp.getModule(wp.Filters.byProps("subscribe", "unsubscribe", "dispatch"));
+        // Modern BetterDiscord exposes getByKeys. Older builds used Filters.byProps.
+        const byKeys = (...keys) => {
+            if (typeof wp.getByKeys === "function") return wp.getByKeys(...keys);
+            const filter = wp.Filters?.byKeys ?? wp.Filters?.byProps;
+            return wp.getModule(filter ? filter(...keys) : m => keys.every(k => typeof m?.[k] === "function"));
+        };
+        this.HTTP = byKeys("patch", "get", "post");
+        this.FluxDispatcher = byKeys("subscribe", "unsubscribe", "dispatch");
     }
 
     subscribeSpotifyState() {
@@ -499,7 +509,7 @@ module.exports = class DiscordLyrics {
 
         const exact = await this.fetchLrclib(`https://lrclib.net/api/get?${params}`, signal);
         const exactLyrics = this.parseSyncedLyrics(exact?.syncedLyrics || "");
-        if (exactLyrics.length) return exactLyrics;
+        if (exactLyrics.length && (!track.durationMs || !exact.duration || Math.abs(track.durationMs - exact.duration * 1000) <= 3000)) return exactLyrics;
 
         // No exact match: fall back to LRCLIB search with progressively looser queries.
         const title = this.stripFeatureText(track.title);
@@ -526,13 +536,17 @@ module.exports = class DiscordLyrics {
     }
 
     async fetchLrclib(url, signal) {
-        const response = await fetch(url, { signal, headers: { Accept: "application/json" } });
+        const options = { signal, headers: { Accept: "application/json" } };
+        const response = globalThis.BdApi?.Net?.fetch
+            ? await BdApi.Net.fetch(url, options)
+            : await fetch(url, options);
         if (response.status === 404) return null;
         if (!response.ok) throw new Error(`LRCLIB returned ${response.status}`);
         return response.json();
     }
 
     scoreLyricsResult(result, track) {
+        if (track.durationMs && result.duration && Math.abs(track.durationMs - result.duration * 1000) > 3000) return 0;
         let score = 0;
         const title = this.comparable(this.stripFeatureText(track.title));
         const resultTitle = this.comparable(this.stripFeatureText(result.trackName));
@@ -543,6 +557,7 @@ module.exports = class DiscordLyrics {
         else if (title && resultTitle && (resultTitle.includes(title) || title.includes(resultTitle))) score += 4;
         else return 0;
 
+        if (artist && resultArtist && !resultArtist.includes(artist)) return 0;
         if (artist && resultArtist.includes(artist)) score += 4;
         if (track.album && this.comparable(result.albumName) === this.comparable(track.album)) score += 2;
 
@@ -715,7 +730,9 @@ module.exports = class DiscordLyrics {
             field("Pause prefix", "pausedPrefix", "text"),
             field("No-lyrics prefix", "noLyricsPrefix", "text"),
             field("Lyric offset (ms)", "lyricOffsetMs", "number", "Positive shows lines earlier, negative later."),
-            field("Prefer local Rustify or Spotify playback on Windows", "windowsMediaFallback", "checkbox"),
+            spawn && globalThis.process?.platform === "win32"
+                ? field("Prefer local Rustify or Spotify playback on Windows", "windowsMediaFallback", "checkbox")
+                : "Playback source: Discord Spotify activity. For Rustify, enable Spotify Connect and link Spotify to Discord.",
             version
         );
         return panel;
