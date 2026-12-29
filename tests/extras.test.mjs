@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkedSettings, extras, formatLine, parseLrc, revealed, statusToRestore } from "../vencord-userplugin/spotifyLyricsStatus/extras.ts";
+import { checkedSettings, extras, formatLine, parseLrc, revealed, shouldRepairEcho, roomForRepair, matchesDuration, statusToRestore } from "../vencord-userplugin/spotifyLyricsStatus/extras.ts";
 import { rpcButtons } from "../vencord-userplugin/spotifyLyricsStatus/presence.ts";
 
 test("enhanced LRC reveals only sung words and preserves blank markers",()=>{
@@ -37,4 +37,24 @@ test("delayed Discord echoes and empty store do not pause lyric updates", () => 
     assert.equal(check(undefined), true);
     assert.equal(check({ text: "personal" }), false);
     assert.equal(check({ emojiName: "⭐" }), false);
+});
+
+test("repair a stale echo once without overwriting pending or manual changes", () => {
+    const recent = new Set(["A","B"]);
+    const fix = (value, pending=false, repaired=false) => shouldRepairEcho("B","B",value,recent,pending,repaired);
+    assert.ok(fix({text:"A"}));
+    assert.ok(!fix({text:"A"},true));
+    assert.ok(!fix({text:"A"},false,true));
+    for (const value of [{text:"B"}, {text:"C"}, {text:"A", emojiName:"star"}, undefined])
+        assert.ok(!fix(value));
+});
+test("reject timing for a longer edit of the same track", () => {
+    assert.ok(matchesDuration(150345,151));
+    assert.ok(!matchesDuration(150345,162));
+});
+
+test("a delayed Discord echo cannot take the next line's write slot", () => {
+    assert.equal(roomForRepair(997,752,1000),false);
+    assert.equal(roomForRepair(950,0,1000),false);
+    assert.equal(roomForRepair(2100,750,1000),true);
 });

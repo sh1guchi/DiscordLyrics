@@ -7,12 +7,12 @@
 import { saveFile } from "@utils/web";
 import { Panel } from "./panel";
 import { readCache, saveCache, clearDisk } from "./cache";
-import { extras, checkedSettings, formatLine, parseLrc, revealed, statusToRestore } from "./extras";
+import { extras, checkedSettings, formatLine, parseLrc, revealed, shouldRepairEcho, roomForRepair, matchesDuration, statusToRestore } from "./extras";
 import * as db from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { SpotifyStore } from "@plugins/spotifyControls/SpotifyStore";
 import { applyFontStyle, shortenToWords } from "./fonts";
-import { type Player, position, selectSession, type Session } from "./players";
+import { type Player, PlaybackClock, position, selectSession, type Session } from "./players";
 import { matchControls, rpcButtons } from "./presence";
 import { UserSettings } from "@api/UserSettings";
 import definePlugin, { OptionType, type PluginNative } from "@utils/types";
@@ -45,7 +45,7 @@ const DEFAULT_SETTINGS = {
     debugLogging: false
 } as const;
 
-const RELEASE_VERSION = "2.1.0";
+const RELEASE_VERSION = "2.1.1";
 
 type FontStyleId =
     | "normal"
@@ -154,6 +154,7 @@ let mediaReceivedAt = 0;
 let lastMediaPollAt = 0;
 let mediaPollInFlight = false;
 let selectedPlayer: Player | undefined;
+const playbackClock = new PlaybackClock();
 let watcherGeneration = 0;
 const fallbackAlbumImageCache = new Map<string, string | undefined>();
 const fallbackAlbumImageRequests = new Map<string, Promise<string | undefined>>();
@@ -161,6 +162,7 @@ let fetchController: AbortController | undefined;
 let lyrics: LyricLine[] = [];
 let lastTrackKey = "";
 let loadingTrackKey = "";
+let loadingStartedAt = 0;
 let lastStatusText = "";
 let lastRemoteStatusText: string | undefined;
 let pendingRemoteStatusText = "";
@@ -222,7 +224,7 @@ const STATUS_SOCKET_ID = "SpotifyLyricsStatus";
 const RPC_SOCKET_ID = "SpotifyLyricsStatusRpc";
 // Each remote status change is a request to Discord; lines that change faster than this are coalesced.
 const MIN_REMOTE_STATUS_INTERVAL_MS = 1000;
-const MEDIA_POLL_INTERVAL_MS = 1000;
+const MEDIA_POLL_INTERVAL_MS = 400;
 const MEDIA_STATE_FRESH_MS = 5000;
 // Custom status lives on Discord's servers: if Discord quits, crashes or the PC sleeps, the clear request never goes
 // out. So the status always carries an expiry ~15 min ahead, pushed forward while we're running.
@@ -503,14 +505,28 @@ function forceRemoteStatus(status: string, reason: string) {
 }
 
 let lastStatusResyncCheckAt = 0;
+let repairedEcho = false;
 
-function ensureRemoteStatusMatches(status: string) {
+function ensureRemoteStatusMatches(status: string, remainingMs: number) {
     if (!status) {
         if(lastSentStatusText && !remoteStatusInFlight) setRemoteStatus("");
         ensureRemoteStatusCleared();
         return;
     }
-    // Runs every tick; checking (and possibly re-sending) at most every 30 s is plenty.
+    if (remoteStatusInFlight || remoteStatusTimer || status !== lastRemoteStatusText) return;
+    if (!roomForRepair(remainingMs, nextRemoteStatusAt - Date.now(), MIN_REMOTE_STATUS_INTERVAL_MS)) return;
+    if (statusExpiresAt - Date.now() < STATUS_EXPIRY_REFRESH_MS) {
+        forceRemoteStatus(status, "expiry");
+        return;
+    }
+    if (shouldRepairEcho(status, lastSentStatusText, getStatusSetting("customStatus")?.getSetting(),
+        recentLines, pendingRemoteStatusText !== status, repairedEcho)) {
+        repairedEcho = true;
+        lastStatusResyncCheckAt = Date.now();
+        forceRemoteStatus(status, "stale-echo");
+        return;
+    }
+    // Slow fallback for missing state; never loop on delayed echoes.
     if (Date.now() - lastStatusResyncCheckAt < 30000) return;
     lastStatusResyncCheckAt = Date.now();
 
@@ -543,14 +559,15 @@ function ensureRemoteStatusCleared() {
 // status into a local CUSTOM_STATUS activity; Discord sends each local activity change to its gateway as a
 // presence update, which flooded the presence rate limit and delayed the Rich Presence card. The setting alone
 // already updates your own UI instantly.
-function setProfileStatus(text: string) {
+function setProfileStatus(text: string, remainingMs = Infinity) {
     // Callers pass text already sized by formatStatus(); only enforce Discord's hard limit here.
     const status = truncateStatus(text, false);
 
     if (status === lastStatusText) {
-        ensureRemoteStatusMatches(status);
+        ensureRemoteStatusMatches(status, remainingMs);
         return;
     }
+    repairedEcho = false;
     lastStatusText = status;
     debugLog(`status "${status}"`);
 
@@ -578,7 +595,15 @@ function scheduleRemoteStatusFlush() {
         return;
     }
 
-    remoteStatusTimer = setTimeout(() => void flushRemoteStatus(), delay);
+    remoteStatusTimer = setTimeout(() => {
+        // Timers can wake late in a background Discord window. Recompute the line
+        // while the timer still owns the queue so tick cannot start a second write.
+        try {
+            if (interval) tick();
+        } finally {
+            void flushRemoteStatus();
+        }
+    }, delay);
 }
 
 async function flushRemoteStatus() {
@@ -658,12 +683,6 @@ function makeCustomStatus(text:string,expires:number) {
     result.expiresAtMs = String(expires);
     if ("createdAtMs" in result) result.createdAtMs = String(Date.now());
     return result;
-}
-
-function refreshStatusExpiry() {
-    if (!lastRemoteStatusText || remoteStatusInFlight || remoteStatusTimer) return;
-    if (statusExpiresAt - Date.now() < STATUS_EXPIRY_REFRESH_MS)
-        forceRemoteStatus(lastRemoteStatusText, "expiry");
 }
 
 function stringifyError(error: unknown) {
@@ -793,7 +812,7 @@ function updateRpc(track: NormalizedTrack, paused = false) {
     const startedAt = paused || !duration ? 0 : now - progress;
     const key = `${appId}|${trackKey(rpcTrack)}|${paused}|${largeImage ?? ""}|${duration}|${settings.store.rpcName}|${JSON.stringify(links)}`;
     const timingDrift = startedAt && lastRpcStartedAt ? Math.abs(startedAt - lastRpcStartedAt) : 0;
-    if (key === lastRpcKey && (!startedAt || timingDrift < 5000)) return;
+    if (key === lastRpcKey && (!startedAt || timingDrift < 1000)) return;
     lastRpcKey = key;
     lastRpcStartedAt = startedAt;
     debugLog(`card controlsImage=${Boolean(linked?.image)} directLink=${Boolean(linked?.id)} buttons=${links.buttons?.length ?? 0}`);
@@ -836,7 +855,7 @@ function getTrackSubtitle(track: NormalizedTrack) {
 }
 
 function fallbackAlbumImageKey(track: NormalizedTrack) {
-    return `${cleanComparable(track.title)}|${cleanComparable(firstArtist(track.artist))}|${cleanComparable(track.album)}`;
+    return `v2|${track.title.toLowerCase()}|${track.artist.toLowerCase()}|${track.album.toLowerCase()}`;
 }
 
 async function cacheArt(url:string,key:string) {
@@ -931,13 +950,14 @@ function getCurrentTrack(): NormalizedTrack | undefined {
     const track = {
         id: "", title: cleanText(media.title), artist: cleanText(media.artist), album: cleanText(media.album),
         albumImage: "", contentType: "track", description: "", durationMs: Number(media.durationMs) || 0,
-        progressMs: position(media, age), isPlaying: media.status === "Playing"
+        progressMs: position(media, media.sampledAtMs ? Date.now() - media.sampledAtMs : age), isPlaying: media.status === "Playing"
     };
     if (media.player === "Spotify" && !track.durationMs && matchControls(track, SpotifyStore.track)) {
         track.durationMs = SpotifyStore.track?.duration ?? 0;
         if (SpotifyStore.isPlaying === track.isPlaying)
             track.progressMs = Math.max(0, SpotifyStore.position);
     }
+    track.progressMs = playbackClock.read(media.player + "|" + trackKey(track), track.progressMs, track.isPlaying);
     if (selectedPlayer !== media.player) {
         selectedPlayer = media.player;
         pausedSince = 0;
@@ -980,6 +1000,7 @@ function prepareTrack(track: NormalizedTrack) {
     clearProfileStatusForTrackChange();
 
     if (supportsSyncedLyrics(track)) {
+        loadingStartedAt = Date.now();
         loadingTrackKey = key;
         void loadLyrics(track);
     } else {
@@ -1085,9 +1106,9 @@ async function fetchLrclibLyrics(track: NormalizedTrack): Promise<LoadedLyrics> 
 
     const exact = await fetchLyrics(`https://lrclib.net/api/get?${params}`).catch(()=>null);
     const exactSynced = parseSyncedLyrics(exact?.syncedLyrics ?? exact?.synced_lyrics ?? "");
-    if (exactSynced.length) return { lines: exactSynced };
+    if (exactSynced.length && matchesDuration(track.durationMs, exact?.duration)) return { lines: exactSynced };
 
-    const found = await searchLyrics(track).catch(()=>null) ?? exact;
+    const found = await searchLyrics(track).catch(()=>null) ?? (matchesDuration(track.durationMs, exact?.duration) ? exact : null);
     const synced = parseSyncedLyrics(found?.syncedLyrics ?? found?.synced_lyrics ?? "");
     if (synced.length || !settings.store.usePlainLyricsFallback) return { lines: synced };
 
@@ -1096,10 +1117,11 @@ async function fetchLrclibLyrics(track: NormalizedTrack): Promise<LoadedLyrics> 
 
 function lyricsCacheKey(track: NormalizedTrack) {
     // Source-independent (Discord vs Windows data differ in id/duration) and aware of the settings that change the result.
-    return `${cleanComparable(track.title)}|${cleanComparable(firstArtist(track.artist))}|${settings.store.usePlainLyricsFallback ? "plain" : "synced"}`;
+    return `v2|${track.title.toLowerCase()}|${track.artist.toLowerCase()}|${track.album.toLowerCase()}|${settings.store.usePlainLyricsFallback ? "plain" : "synced"}`;
 }
 
 function applyLoadedLyrics(loaded: LoadedLyrics) {
+    lastPagePlan = undefined;
     lyrics = loaded.lines;
     if(!lyrics.length)lyricSource="";
 }
@@ -1148,6 +1170,7 @@ async function loadLyrics(track: NormalizedTrack) {
 }
 
 function scoreLyricsResult(result: LrcLibResult, track: NormalizedTrack) {
+    if (!matchesDuration(track.durationMs, result.duration)) return 0;
     let score = 0;
     const resultTitle = cleanComparable(result.trackName);
     const resultArtist = cleanComparable(result.artistName);
@@ -1161,6 +1184,7 @@ function scoreLyricsResult(result: LrcLibResult, track: NormalizedTrack) {
     else if (title && resultTitle && (resultTitle.includes(title) || title.includes(resultTitle))) score += 4;
     else return 0;
 
+    if (artist && resultArtist && !resultArtist.includes(artist)) return 0;
     if (artist && resultArtist.includes(artist)) score += 4;
     if (album && resultAlbum === album) score += 2;
 
@@ -1374,7 +1398,7 @@ function pageStartTimes(line: ActiveLyricLine, chunks: string[], displayMs: numb
     return starts;
 }
 
-type LyricMoment = { kind: "line"; line: ActiveLyricLine; } | { kind: "interlude"; };
+type LyricMoment = { kind: "line"; line: ActiveLyricLine; } | { kind: "interlude"; until: number; };
 
 function activeLine(index: number): LyricMoment {
     const line = lyrics[index];
@@ -1396,7 +1420,7 @@ function lyricAt(progressMs: number): LyricMoment | undefined {
 
     // Do not display the first line before its timestamp, even for short intros.
     if (progressMs < lyrics[0].timeMs) {
-        return { kind: "interlude" };
+        return { kind: "interlude", until: lyrics[0].timeMs };
     }
 
     let low = 0;
@@ -1417,12 +1441,21 @@ function lyricAt(progressMs: number): LyricMoment | undefined {
 
     // The break starts once the line has really ended (song time, i.e. without the offset head start).
     const breakStart = interludeStartMs(lyrics[current], lyrics[current + 1]);
-    if (breakStart !== undefined && progressMs - getLyricOffsetMs() >= breakStart) return { kind: "interlude" };
+    if (breakStart !== undefined && progressMs - getLyricOffsetMs() >= breakStart) return { kind: "interlude", until: lyrics[current + 1].timeMs };
 
     return activeLine(current);
 }
 
+let boundaryTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleBoundary(remainingMs: number) {
+    // Wake at the timestamp when it falls between two ordinary polling ticks.
+    if (remainingMs > 0 && remainingMs < getTickMs())
+        boundaryTimer = setTimeout(tick, Math.max(20, Math.ceil(remainingMs) + 1));
+    return remainingMs;
+}
+
 function tick() {
+    clearTimeout(boundaryTimer);
     if(!interval)return;
     void pollMedia();
     if(!snapshotReady || ownerId!==UserStore.getCurrentUser()?.id) {
@@ -1432,7 +1465,6 @@ function tick() {
     }
     if(!mediaReceivedAt && Date.now()-startedAtMs<5000)return;
 
-    refreshStatusExpiry();
 
     const track = getCurrentTrack();
 
@@ -1441,6 +1473,7 @@ function tick() {
         pausedSince = 0;
         if (selectedPlayer) {
             selectedPlayer = undefined;
+            playbackClock.reset();
             lastTrackKey = "";
             loadingTrackKey = "";
             applyLoadedLyrics({ lines: [] });
@@ -1487,16 +1520,27 @@ function tick() {
         const line=moment.line;
         const words=settings.store.revealWords && line.wordTimesMs ? revealed(line.text,line.wordTimesMs,lyricTime) : undefined;
         const body=words===undefined ? lyricPageForStatus(line,lyricTime) : formatStatus(words,true,false);
-        setProfileStatus(body ? formatLine(settings.store.template,settings.store.emoji,body,track.title,track.artist) : "");
+        const nextPart = words === undefined
+            ? planPages(line).starts.find(start => line.timeMs + start > lyricTime)
+            : line.wordTimesMs?.find(time => time > lyricTime);
+        const partEnd = nextPart == null ? Infinity : nextPart + (words === undefined ? line.timeMs : 0);
+        const remaining = Math.min(line.visibleUntilMs ?? Infinity, partEnd) - lyricTime;
+        setProfileStatus(body ? formatLine(settings.store.template,settings.store.emoji,body,track.title,track.artist) : "",
+            scheduleBoundary(remaining));
 
         return;
     }
     if (moment?.kind === "interlude") {
-        setProfileStatus(settings.store.showWaitingDots ? getWaitingStatus() : "");
+        setProfileStatus(settings.store.showWaitingDots ? getWaitingStatus() : "", scheduleBoundary(moment.until - lyricTime));
         return;
     }
 
     // No lyrics (yet): say so instead of "..." (the original showed "..." for the whole song).
+    // A fast cache hit must not spend the first write slot on a loading indicator.
+    if (lastTrackKey === loadingTrackKey && Date.now() - loadingStartedAt < 350) {
+        pendingRemoteStatusText = lastRemoteStatusText ?? lastSentStatusText;
+        return;
+    }
     setProfileStatus(formatStatus(lastTrackKey === loadingTrackKey ? settings.store.loadingText : settings.store.noLyricsText, false));
 }
 
@@ -1504,6 +1548,7 @@ function tick() {
 // early and the local status activity was never cleared. On a real quit the request may not make it out in time;
 // the status expiry (refreshStatusExpiry) then clears it on Discord's side within ~15 min.
 function clearStatusForShutdown() {
+    clearTimeout(boundaryTimer);
     setProfileStatus("");
     pendingRemoteStatusText = "";
     nextRemoteStatusAt = 0;
@@ -1542,6 +1587,7 @@ export default definePlugin({
     },
 
     stop() {
+        clearTimeout(boundaryTimer);
         if (interval) clearInterval(interval);
         if (remoteStatusTimer) clearTimeout(remoteStatusTimer);
         interval = undefined;
@@ -1557,6 +1603,7 @@ export default definePlugin({
         pausedSince = 0;
         watcherGeneration++;
         selectedPlayer = undefined;
+        playbackClock.reset();
         mediaState = {};
         mediaReceivedAt = lastMediaPollAt = 0;
         mediaPollInFlight = false;

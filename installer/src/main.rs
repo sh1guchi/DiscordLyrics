@@ -137,41 +137,284 @@ impl eframe::App for App {
         }
         let en = self.en;
         let t = |a: &'static str, b: &'static str| if en { b } else { a };
-        CentralPanel::default().frame(Frame::new().fill(DARK).inner_margin(26)).show(ctx,|ui|{
-            ui.spacing_mut().item_spacing=vec2(8.,12.);
-            ui.horizontal(|ui|{
-                ui.label(RichText::new("DiscordLyrics").size(27.).strong().color(Color32::WHITE));
-                ui.colored_label(MINT,VERSION);
-                ui.with_layout(Layout::right_to_left(Align::Center),|ui|{if ui.button(t("EN","RU")).clicked(){self.en=!en;}});
-            });
-            ui.label(t("Discord Stable   /   Windows   /   Spotify + Rustify","Discord Stable   /   Windows   /   Spotify + Rustify"));
-            Frame::new().fill(Color32::from_rgb(30,35,45)).corner_radius(14).inner_margin(17).show(ui,|ui|{
-                ui.set_width(ui.available_width());
-                let steps=[t("Подготовка","Prepare"),t("Загрузка Vencord","Download Vencord"),t("Сборка плагина и клиента","Build plugin and client"),t("Установка с резервной копией","Install with backup")];
-                for(i,step)in steps.iter().enumerate(){ui.horizontal(|ui|{
-                    let active=self.step>i;
-                    ui.colored_label(if active{MINT}else{Color32::GRAY},format!("0{}",i+1));
-                    ui.label(RichText::new(*step).size(15.).color(if active{Color32::WHITE}else{Color32::LIGHT_GRAY}));
-                    if busy&&self.step==i+1{ui.spinner();}
-                });}
-                ui.add(ProgressBar::new(if self.done==Some(true){1.}else{self.step as f32/5.}).desired_height(4.).fill(MINT));
-            });
-            if self.waiting{ui.colored_label(MINT,t("Закрой Discord через трей. Установка продолжится сама.","Quit Discord from the tray to continue."));}
-            else if let Some(ok)=self.done{
-                if ok{ui.colored_label(MINT,t("Готово. Запусти Discord и включи музыку.","Ready. Start Discord and play music."));}
-                else{ui.colored_label(Color32::LIGHT_RED,t("Установка не удалась. Подробности в журнале.","Setup failed. See log for details."));}
-            }else if busy{ui.label(t("Не закрывай установщик до завершения.","Keep this window open until setup completes."));}
-            else{ui.label(t("Установка заменит сборку Vencord и отключит её автообновление. Обновить — последний релиз плагина с GitHub и актуальный Vencord.","Setup replaces Vencord and disables its auto-updates. Update installs the latest GitHub plugin release with current Vencord."));}
-            ui.add_space(4.);
-            ui.horizontal_wrapped(|ui|{
-                if !busy{
-                    if ui.add(Button::new(RichText::new(t("Установить","Install")).color(DARK).strong()).fill(MINT).min_size(vec2(133.,39.))).clicked(){self.start(false);}
-                    if ui.add(Button::new(t("Обновить","Update")).min_size(vec2(116.,39.))).clicked(){self.start(true);}
+        CentralPanel::default()
+            .frame(Frame::new().fill(DARK))
+            .show(ctx, |ui| {
+                let p = ui.painter().clone();
+                let fg = Color32::from_rgb(241, 245, 252);
+                let muted = Color32::from_rgb(168, 179, 199);
+                let panel = Color32::from_rgb(28, 33, 45);
+                let edge = Color32::from_rgb(48, 55, 72);
+                let text = |x, y, align, label: &str, size, bold, color| {
+                    let font = if bold {
+                        FontFamily::Name("heading".into())
+                    } else {
+                        FontFamily::Proportional
+                    };
+                    p.text(pos2(x, y), align, label, FontId::new(size, font), color);
+                };
+                let left = Align2::LEFT_CENTER;
+                let mid = Align2::CENTER_CENTER;
+                let box_at = |x, y, w, h| Rect::from_min_size(pos2(x, y), vec2(w, h));
+                let btn =
+                    |ui: &mut Ui, id: &str, r: Rect, label: &str, bg: Color32, color: Color32| {
+                        let resp = ui
+                            .interact(r, Id::new(id), Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand);
+                        let tint = if resp.is_pointer_button_down_on() {
+                            0.88
+                        } else if resp.hovered() || resp.has_focus() {
+                            1.2
+                        } else {
+                            1.
+                        };
+                        p.rect_filled(r, 10, bg.gamma_multiply(tint));
+                        if resp.has_focus() {
+                            p.rect_stroke(r, 10, Stroke::new(1_f32, fg), StrokeKind::Inside);
+                        }
+                        text(
+                            r.center().x,
+                            r.center().y - 1.,
+                            mid,
+                            label,
+                            if id == "lang" { 13. } else { 15. },
+                            true,
+                            color,
+                        );
+                        resp.clicked()
+                    };
+                p.rect_filled(box_at(26., 26., 50., 50.), 15, MINT);
+                for (i, h) in [10., 23., 32., 18., 11.].into_iter().enumerate() {
+                    p.rect_filled(box_at(37. + 6. * i as f32, 51. - h / 2., 4., h), 2, DARK);
                 }
-                if base().join("setup.log").exists()&&ui.button(t("Журнал","Log")).clicked(){let _=Command::new("notepad.exe").arg(base().join("setup.log")).spawn();}
+                text(90., 37., left, "DiscordLyrics", 26., true, fg);
+                p.rect_filled(
+                    box_at(261., 27., 56., 23.),
+                    7,
+                    Color32::from_rgb(27, 54, 54),
+                );
+                text(289., 37., mid, &format!("v{VERSION}"), 12., true, MINT);
+                text(
+                    91.,
+                    65.,
+                    left,
+                    "Discord Stable   ·   Spotify + Rustify",
+                    14.,
+                    false,
+                    muted,
+                );
+                if btn(
+                    ui,
+                    "lang",
+                    box_at(438., 32., 56., 34.),
+                    t("EN", "RU"),
+                    panel,
+                    fg,
+                ) {
+                    self.en = !en;
+                }
+                // The waveform becomes a four-stage progress indicator during setup.
+                for i in 0..94 {
+                    let u = i as f32 / 93.;
+                    let env = |m: f32, w: f32| (-((u - m) / w).powi(2)).exp();
+                    let h = 3.
+                        + (env(0.14, 0.07) * 28.
+                            + env(0.35, 0.10) * 15.
+                            + env(0.55, 0.07) * 39.
+                            + env(0.81, 0.11) * 24.)
+                            * (0.32 + 0.68 * (i as f32 * 2.19).sin().abs());
+                    let color = if self.step > 0
+                        && self.done != Some(true)
+                        && i * 4 >= (self.step - 1) * 94
+                    {
+                        edge
+                    } else {
+                        Color32::from_rgb(
+                            (97. + 61. * u) as u8,
+                            (227. - 71. * u) as u8,
+                            (191. + 64. * u) as u8,
+                        )
+                    };
+                    p.rect_filled(box_at(26. + 5. * i as f32, 113. - h / 2., 3., h), 2, color);
+                }
+                let card = box_at(26., 149., 468., 196.);
+                p.rect_filled(card, 16, panel);
+                p.rect_stroke(card, 16, Stroke::new(1_f32, edge), StrokeKind::Inside);
+                let steps = [
+                    t("Проверка окружения", "Check system requirements"),
+                    t("Загрузка Vencord", "Download Vencord"),
+                    t("Сборка клиента с плагином", "Build client with plugin"),
+                    t("Резервная копия и установка", "Back up and install"),
+                ];
+                for (i, label) in steps.iter().enumerate() {
+                    let y = 181. + 44. * i as f32;
+                    let done = self.done == Some(true) || self.step > i + 1;
+                    let active = self.step == i + 1 && !done;
+                    let color = if active && self.done == Some(false) {
+                        Color32::LIGHT_RED
+                    } else if active || done {
+                        MINT
+                    } else {
+                        muted
+                    };
+                    if i < 3 {
+                        p.line_segment(
+                            [pos2(57., y + 14.), pos2(57., y + 30.)],
+                            Stroke::new(1.5_f32, if done { MINT } else { edge }),
+                        );
+                    }
+                    p.circle_filled(pos2(57., y), 13., if done { MINT } else { edge });
+                    if active {
+                        p.circle_stroke(pos2(57., y), 13., Stroke::new(1.5_f32, color));
+                    }
+                    if done {
+                        p.add(Shape::line(
+                            vec![pos2(52., y), pos2(56., y + 4.), pos2(63., y - 4.)],
+                            Stroke::new(2_f32, DARK),
+                        ));
+                    } else {
+                        text(57., y - 1., mid, &(i + 1).to_string(), 13., true, color);
+                    }
+                    text(
+                        85.,
+                        y - 1.,
+                        left,
+                        label,
+                        16.,
+                        active,
+                        if active { color } else { fg },
+                    );
+                    if active && busy {
+                        ui.put(box_at(451., y - 9., 18., 18.), Spinner::new().color(MINT));
+                    }
+                }
+                let (line1, line2, c) = if self.waiting {
+                    (
+                        t(
+                            "Полностью закрой Discord через трей.",
+                            "Quit Discord from the system tray.",
+                        ),
+                        t(
+                            "Установка продолжится автоматически.",
+                            "Setup will continue automatically.",
+                        ),
+                        MINT,
+                    )
+                } else if let Some(ok) = self.done {
+                    if ok {
+                        (
+                            t(
+                                "Готово! Запусти Discord и включи музыку.",
+                                "Ready! Open Discord and play music.",
+                            ),
+                            "",
+                            MINT,
+                        )
+                    } else {
+                        (
+                            t(
+                                "Установка не удалась. Открой журнал для подробностей.",
+                                "Setup failed. Open the log for details.",
+                            ),
+                            "",
+                            Color32::LIGHT_RED,
+                        )
+                    }
+                } else if busy {
+                    (
+                        t(
+                            "Дождись завершения установки.",
+                            "Keep this window open until setup completes.",
+                        ),
+                        "",
+                        muted,
+                    )
+                } else {
+                    (
+                        t(
+                            "Установка заменит Vencord и отключит его автообновление.",
+                            "Setup replaces Vencord and disables its automatic updates.",
+                        ),
+                        t(
+                            "«Обновить» скачает свежие версии плагина и Vencord.",
+                            "Update downloads the latest plugin release and Vencord.",
+                        ),
+                        muted,
+                    )
+                };
+                text(27., 370., left, line1, 14., false, c);
+                text(27., 391., left, line2, 14., false, muted);
+                if busy {
+                    text(
+                        28.,
+                        447.,
+                        left,
+                        t("Установка…", "Installing…"),
+                        16.,
+                        true,
+                        MINT,
+                    );
+                } else {
+                    if btn(
+                        ui,
+                        "install",
+                        box_at(26., 424., 182., 46.),
+                        t("Установить", "Install"),
+                        MINT,
+                        DARK,
+                    ) {
+                        self.start(false);
+                    }
+                    if btn(
+                        ui,
+                        "update",
+                        box_at(220., 424., 158., 46.),
+                        t("Обновить", "Update"),
+                        edge,
+                        fg,
+                    ) {
+                        self.start(true);
+                    }
+                }
+                if base().join("setup.log").exists()
+                    && btn(
+                        ui,
+                        "log",
+                        box_at(390., 424., 104., 46.),
+                        t("Журнал", "Log"),
+                        panel,
+                        muted,
+                    )
+                {
+                    let _ = Command::new("notepad.exe")
+                        .arg(base().join("setup.log"))
+                        .spawn();
+                }
             });
-        });
     }
+}
+fn setup_fonts(ctx: &Context) {
+    let mut fonts = FontDefinitions::default();
+    let dir = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+        .join("Fonts");
+    let bold = FontFamily::Name("heading".into());
+    fonts.families.insert(
+        bold.clone(),
+        fonts.families[&FontFamily::Proportional].clone(),
+    );
+    for (name, family) in [("segoeui", FontFamily::Proportional), ("seguisb", bold)] {
+        if let Ok(bytes) = fs::read(dir.join(format!("{name}.ttf"))) {
+            fonts
+                .font_data
+                .insert(name.into(), FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .get_mut(&family)
+                .unwrap()
+                .insert(0, name.into());
+        }
+    }
+    ctx.set_fonts(fonts);
 }
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args().collect();
@@ -184,11 +427,12 @@ fn main() -> eframe::Result {
         "DiscordLyrics Setup",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
-                .with_inner_size([475., 440.])
-                .with_min_inner_size([460., 440.]),
+                .with_inner_size([520., 496.])
+                .with_resizable(false),
             ..Default::default()
         },
         Box::new(|cc| {
+            setup_fonts(&cc.egui_ctx);
             cc.egui_ctx.set_visuals(Visuals::dark());
             Ok(Box::new(App::default()))
         }),
